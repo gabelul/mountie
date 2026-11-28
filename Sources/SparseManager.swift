@@ -581,16 +581,18 @@ final class ManagerWindowController {
     func show() {
         if window == nil {
             let w = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 740, height: 460),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                contentRect: NSRect(x: 0, y: 0, width: 760, height: 600),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
             )
-            w.title = "Sparse Manager · MyEXT"
+            w.title = "Sparse Manager"
+            w.titlebarAppearsTransparent = true
+            w.titleVisibility = .hidden
             w.contentView = NSHostingView(rootView: ManagerView())
             w.center()
             w.isReleasedWhenClosed = false
-            w.setFrameAutosaveName("SparseManagerWindow")
+            w.setFrameAutosaveName("SparseManagerWindowV2")
             window = w
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -598,18 +600,124 @@ final class ManagerWindowController {
     }
 }
 
-// MARK: - Shared small views
+// MARK: - Look & feel (warm paper, terracotta, sage — matches the app icon)
+
+extension NSColor {
+    convenience init(hex: UInt32) {
+        self.init(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                  green: CGFloat((hex >> 8) & 0xFF) / 255,
+                  blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
+}
+
+enum Theme {
+    /// Adaptive colour: first hex in light mode, second in dark mode.
+    static func dyn(_ light: UInt32, _ dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil, dynamicProvider: { a in
+            let isDark = a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return NSColor(hex: isDark ? dark : light)
+        }))
+    }
+    static let paper = dyn(0xF6EEE0, 0x221C18)
+    static let card = dyn(0xFFFAF0, 0x2E2722)
+    static let ink = dyn(0x3A2E26, 0xF2E8D9)
+    static let muted = dyn(0x8C7B6B, 0xA69584)
+    static let line = dyn(0xE8DCC8, 0x403730)
+    static let terracotta = dyn(0xC8603A, 0xE27C52)
+    static let sage = dyn(0x5B8A5E, 0x7FB583)
+    static let track = dyn(0xEADFCC, 0x3A312B)
+}
+
+/// Rounded-square drive badge; sage when mounted, soft paper when ejected.
+struct DriveBadge: View {
+    let mounted: Bool
+    var size: CGFloat = 42
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                .fill(mounted ? Theme.sage.opacity(0.18) : Theme.track)
+            Image(systemName: mounted ? "externaldrive.fill.badge.checkmark" : "externaldrive")
+                .font(.system(size: size * 0.42, weight: .medium))
+                .foregroundStyle(mounted ? Theme.sage : Theme.muted)
+        }
+        .frame(width: size, height: size)
+    }
+}
 
 struct StatusPill: View {
     let mounted: Bool
 
     var body: some View {
-        Text(mounted ? "mounted" : "ejected")
-            .font(.caption2)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(Capsule().fill((mounted ? Color.green : Color.secondary).opacity(0.15)))
-            .foregroundStyle(mounted ? Color.green : Color.secondary)
+        HStack(spacing: 4) {
+            Circle().fill(mounted ? Theme.sage : Theme.muted.opacity(0.6)).frame(width: 6, height: 6)
+            Text(mounted ? "mounted" : "ejected")
+        }
+        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(Capsule().fill((mounted ? Theme.sage : Theme.muted).opacity(0.14)))
+        .foregroundStyle(mounted ? Theme.sage : Theme.muted)
+    }
+}
+
+/// Used-of-ceiling bar. Turns warm red above 90% so a full volume is obvious.
+struct UsageBar: View {
+    let used: Double
+    let limit: Double?
+
+    var body: some View {
+        let frac = limit.map { min(1, used / max($0, 0.001)) } ?? 0
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.track)
+                Capsule()
+                    .fill(frac > 0.9 ? Color(nsColor: NSColor(hex: 0xC0392B)) : Theme.terracotta)
+                    .frame(width: max(4, g.size.width * frac))
+            }
+        }
+        .frame(height: 6)
+    }
+}
+
+/// Filled terracotta for the main action, soft outline for the opposite one.
+struct PillButtonStyle: ButtonStyle {
+    var filled: Bool
+    var compact = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: compact ? 12 : 13, weight: .semibold, design: .rounded))
+            .padding(.horizontal, compact ? 12 : 16)
+            .padding(.vertical, compact ? 5 : 7)
+            .foregroundStyle(filled ? Color.white : Theme.ink)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(filled ? Theme.terracotta : Theme.card)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(filled ? Color.clear : Theme.line, lineWidth: 1)
+            )
+            .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+/// Small square icon button for secondary actions.
+struct IconButtonStyle: ButtonStyle {
+    var active = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(active ? Theme.terracotta : Theme.muted)
+            .frame(width: 30, height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(active ? Theme.terracotta.opacity(0.14) : Color.clear)
+            )
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .contentShape(Rectangle())
     }
 }
 
@@ -620,103 +728,97 @@ struct PopoverRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: e.isMounted ? "internaldrive.fill" : "internaldrive")
-                .foregroundStyle(e.isMounted ? Color.green : Color.secondary)
-                .font(.system(size: 16))
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(e.name).fontWeight(.medium)
+            DriveBadge(mounted: e.isMounted, size: 34)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(e.name).font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Theme.ink)
                     StatusPill(mounted: e.isMounted)
                 }
-                Text(e.statusText).font(.caption).foregroundStyle(.secondary)
+                UsageBar(used: e.usedGB, limit: e.limitGB)
+                Text(e.statusText).font(.system(size: 10.5)).foregroundStyle(Theme.muted)
             }
-            Spacer()
+            Spacer(minLength: 6)
             if store.isBusy(e.url.path) {
                 ProgressView().controlSize(.small)
             } else if e.isMounted {
-                Button("Eject") { store.eject(e) }.controlSize(.small)
+                Button("Eject") { store.eject(e) }.buttonStyle(PillButtonStyle(filled: false, compact: true))
             } else {
-                Button("Mount") { store.mount(e) }.controlSize(.small)
+                Button("Mount") { store.mount(e) }.buttonStyle(PillButtonStyle(filled: true, compact: true))
             }
         }
-        .contentShape(Rectangle())
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.line, lineWidth: 1))
     }
 }
 
-/// Full row for the manager window, with all actions inline.
+/// Full row for the manager window: one main action, pin, and an overflow menu.
 struct ManagerRow: View {
     @ObservedObject var store = Store.shared
     let e: ImageEntry
 
+    private var pinned: Bool { store.autoMounted.contains(e.url.path) }
+    private var inFolder: Bool {
+        e.url.deletingLastPathComponent() == store.root.appendingPathComponent("SparseVolumes")
+    }
+
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: e.isMounted ? "internaldrive.fill" : "internaldrive")
-                .foregroundStyle(e.isMounted ? Color.green : Color.secondary)
-                .font(.system(size: 20))
-                .frame(width: 28)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(e.name).fontWeight(.semibold).font(.system(size: 14))
+        HStack(spacing: 14) {
+            DriveBadge(mounted: e.isMounted)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text(e.name).font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Theme.ink)
                     StatusPill(mounted: e.isMounted)
                 }
-                Text(e.statusText).font(.caption).foregroundStyle(.secondary)
+                UsageBar(used: e.usedGB, limit: e.limitGB)
+                Text(e.statusText).font(.system(size: 11.5)).foregroundStyle(Theme.muted)
             }
-            Spacer()
+            Spacer(minLength: 12)
+
             if store.isBusy(e.url.path) {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.small).frame(width: 80)
             } else {
                 if e.isMounted {
-                    Button("Eject") { store.eject(e) }.controlSize(.small)
+                    Button("Eject") { store.eject(e) }
+                        .buttonStyle(PillButtonStyle(filled: false))
                 } else {
-                    Button("Mount") { store.mount(e) }.controlSize(.small)
+                    Button("Mount") { store.mount(e) }
+                        .buttonStyle(PillButtonStyle(filled: true))
                 }
-                Button("Resize…") { store.pendingResize = e }.controlSize(.small)
-                Button {
-                    store.toggleAutoMount(e)
-                } label: {
-                    Image(systemName: store.autoMounted.contains(e.url.path)
-                          ? "pin.circle.fill" : "pin.circle")
+                Button { store.toggleAutoMount(e) } label: {
+                    Image(systemName: pinned ? "pin.fill" : "pin")
                 }
-                .controlSize(.small)
-                .help(store.autoMounted.contains(e.url.path)
-                      ? "Registered for automatic mount at login — click to remove"
-                      : "Mount automatically at login")
-                if e.url.deletingLastPathComponent() != store.root.appendingPathComponent("SparseVolumes") {
-                    Button {
-                        store.moveToFolder(e)
-                    } label: {
-                        Image(systemName: "folder.badge.gearshape")
+                .buttonStyle(IconButtonStyle(active: pinned))
+                .help(pinned ? "Mounts at login — click to remove" : "Mount automatically at login")
+
+                Menu {
+                    Button("Open volume") { store.openVolume(e) }.disabled(!e.isMounted)
+                    Button("Reveal image in Finder") { store.reveal(e) }
+                    Divider()
+                    Button("Resize…") { store.pendingResize = e }
+                    if !inFolder {
+                        Button("Move into SparseVolumes") { store.moveToFolder(e) }
                     }
-                    .controlSize(.small)
-                    .help("Move into SparseVolumes folder")
-                }
-                Button {
-                    store.reveal(e)
+                    Divider()
+                    Button("Move to Trash…", role: .destructive) { store.pendingDelete = e }
                 } label: {
-                    Image(systemName: "folder")
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 30, height: 30)
                 }
-                .controlSize(.small)
-                .help("Reveal image in Finder")
-                Button {
-                    store.openVolume(e)
-                } label: {
-                    Image(systemName: "macwindow")
-                }
-                .controlSize(.small)
-                .disabled(!e.isMounted)
-                .help("Open mounted volume in Finder")
-                Button(role: .destructive) {
-                    store.pendingDelete = e
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .controlSize(.small)
-                .help("Move image to Trash")
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 30)
             }
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .quaternarySystemFill)))
+        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.line, lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.04), radius: 3, y: 1)
     }
 }
 
@@ -865,62 +967,73 @@ struct ManagerView: View {
         )
     }
 
+    private var summary: String {
+        let used = store.entries.reduce(0.0) { $0 + $1.usedGB }
+        let up = store.entries.filter { $0.isMounted }.count
+        return String(format: "%d volumes · %d mounted · %.0f GB used", store.entries.count, up, used)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Image(systemName: "opticaldiscdrive")
-                    .font(.system(size: 20))
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading) {
-                    Text("Sparse volumes").font(.title2).fontWeight(.semibold)
-                    Text("/Volumes/MyEXT · APFS sparsebundle images").font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 48, height: 48)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Sparse Manager")
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .foregroundStyle(Theme.ink)
+                    Text(store.myextPresent ? summary : "MyEXT not connected")
+                        .font(.system(size: 12)).foregroundStyle(Theme.muted)
                 }
                 Spacer()
-                Button {
-                    showCreate = true
-                } label: {
-                    Label("New", systemImage: "plus")
-                }
-                Button {
-                    store.refresh()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
+                Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(IconButtonStyle())
+                    .help("Refresh")
+                Button { showCreate = true } label: { Label("New volume", systemImage: "plus") }
+                    .buttonStyle(PillButtonStyle(filled: true))
             }
 
             if !store.myextPresent {
-                VStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle").font(.system(size: 28))
-                    Text("MyEXT is not connected").font(.headline)
-                    Text("Plug in the drive; it is mounted and volumes appear here automatically.")
-                        .font(.caption).foregroundStyle(.secondary)
+                VStack(spacing: 10) {
+                    DriveBadge(mounted: false, size: 64)
+                    Text("MyEXT is not connected")
+                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Theme.ink)
+                    Text("Plug it in. It gets mounted and your volumes show up here on their own.")
+                        .font(.system(size: 12)).foregroundStyle(Theme.muted)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 10) {
                         ForEach(store.entries) { e in
                             ManagerRow(e: e)
                         }
                     }
+                    .padding(.vertical, 2)
                 }
             }
 
             if let err = store.lastError {
-                Text(err).font(.caption).foregroundStyle(.red)
+                Text(err).font(.caption).foregroundStyle(Color(nsColor: NSColor(hex: 0xC0392B)))
             }
 
             HStack {
-                Text("Delete moves to Trash · pin = auto-mount at login")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                Label("Pin = mount at login", systemImage: "pin")
+                    .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 Spacer()
-                Button("Quit Sparse Manager") { NSApp.terminate(nil) }
-                    .controlSize(.small)
+                Button("Quit") { NSApp.terminate(nil) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11)).foregroundStyle(Theme.muted)
             }
         }
-        .padding(16)
-        .frame(minWidth: 700, minHeight: 420)
+        .padding(.horizontal, 20)
+        .padding(.top, 6)
+        .padding(.bottom, 14)
+        .frame(minWidth: 700, minHeight: 480)
+        .background(Theme.paper)
+        .tint(Theme.terracotta)
         .sheet(isPresented: $showCreate) { CreateSheet() }
         .sheet(isPresented: resizeBinding) {
             if let e = store.pendingResize {
