@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#16110e"/>
+      <stop offset="100%" style="stop-color:#2a201a"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="400" fill="url(#bg)" rx="12"/>
+  <text x="60" y="80" font-family="system-ui, -apple-system, sans-serif" font-size="48" font-weight="800" fill="#f2e8d9">Sparse Manager</text>
+  <text x="60" y="115" font-family="system-ui, -apple-system, sans-serif" font-size="18" fill="#a69584" font-weight="400">A menu bar remote control for APFS sparsebundles on an exFAT drive</text>
+
+  <rect x="60" y="145" width="520" height="200" rx="8" fill="#2e2722" stroke="#8c7b6b66" stroke-width="1"/>
+  <text x="80" y="175" font-family="ui-monospace, monospace" font-size="13" fill="#a69584" font-weight="600">hdiutil, by hand</text>
+  <line x1="80" y1="188" x2="560" y2="188" stroke="#ffffff11"/>
+  <text x="80" y="212" font-family="ui-monospace, monospace" font-size="12.5" fill="#8c7b6b">hdiutil attach .../audio.sparsebundle</text>
+  <text x="80" y="237" font-family="ui-monospace, monospace" font-size="12.5" fill="#8c7b6b">attach failed - no mountable file systems</text>
+  <text x="80" y="262" font-family="ui-monospace, monospace" font-size="12.5" fill="#8c7b6b">(it mounted anyway. exit code lied.)</text>
+  <text x="80" y="287" font-family="ui-monospace, monospace" font-size="12.5" fill="#8c7b6b">attach again... two copies attached</text>
+
+  <text x="600" y="255" font-family="system-ui, sans-serif" font-size="28" fill="#a69584">&#8594;</text>
+
+  <rect x="640" y="145" width="500" height="200" rx="8" fill="#2e2722" stroke="#e27c5266" stroke-width="1"/>
+  <text x="660" y="175" font-family="ui-monospace, monospace" font-size="13" fill="#e27c52" font-weight="600">Sparse Manager</text>
+  <line x1="660" y1="188" x2="1120" y2="188" stroke="#ffffff11"/>
+  <text x="660" y="212" font-family="ui-monospace, monospace" font-size="12.5" fill="#f2e8d9">audio        mounted   30.0 / 64 GB</text>
+  <text x="660" y="237" font-family="ui-monospace, monospace" font-size="12.5" fill="#f2e8d9">keycrew-dev  ejected   27.6 / 60 GB</text>
+  <text x="660" y="262" font-family="ui-monospace, monospace" font-size="12.5" fill="#f2e8d9">one button. mount table decides.</text>
+  <text x="660" y="287" font-family="ui-monospace, monospace" font-size="12.5" fill="#7fb583">pinned volumes mount at login</text>
+
+  <rect x="60" y="360" width="1080" height="28" rx="4" fill="#ffffff08"/>
+  <text x="80" y="379" font-family="ui-monospace, monospace" font-size="12" fill="#a69584">SwiftUI</text>
+  <text x="230" y="379" font-family="ui-monospace, monospace" font-size="12" fill="#555">|</text>
+  <text x="250" y="379" font-family="ui-monospace, monospace" font-size="12" fill="#a69584">macOS 13+</text>
+  <text x="430" y="379" font-family="ui-monospace, monospace" font-size="12" fill="#555">|</text>
+  <text x="450" y="379" font-family="ui-monospace, monospace" font-size="12" fill="#a69584">one Swift file</text>
+  <text x="630" y="379" font-family="ui-monospace, monospace" font-size="12" fill="#555">|</text>
+  <text x="650" y="379" font-family="ui-monospace, monospace" font-size="12" fill="#a69584">no accounts, no keys</text>
+  <text x="850" y="379" font-family="ui-monospace, monospace" font-size="12" fill="#555">|</text>
+  <text x="870" y="379" font-family="ui-monospace, monospace" font-size="12" fill="#a69584">MIT</text>
+</svg>

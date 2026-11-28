@@ -1,52 +1,82 @@
+<p align="center">
+  <img src=".github/assets/banner.svg" alt="Sparse Manager: a menu bar remote control for APFS sparsebundles on an exFAT drive" width="100%"/>
+</p>
+
 # Sparse Manager
 
-A small macOS menu bar app that manages APFS sparsebundles living on an exFAT external drive.
+**A macOS menu bar app that mounts, ejects, resizes and auto-mounts the APFS sparsebundles living on your exFAT external drive.**
 
-I keep a 1 TB exFAT SSD (`MyEXT`). exFAT can't be resized and can't hold symlinks, so anything that needs a real filesystem (Python venvs, node_modules, git worktrees) goes into a sparsebundle: an APFS volume that lives as a folder of 8 MB band files on the drive and only takes the space it uses. This app is the remote control for those.
+My 1 TB SSD is exFAT, which can't be resized and can't hold a symlink. Python venvs, node_modules and git worktrees all want symlinks, so I started keeping them inside sparsebundles: an APFS volume that sits on the drive as a folder of 8 MB band files and only takes the space it uses. Then I had seven of them, a pile of `hdiutil` incantations I kept looking up, and a LaunchAgent that looped forever. So I packaged the lot.
+
+<p align="center">
+  <img src=".github/assets/demo-1.png" alt="Sparse Manager window listing sparsebundles with usage bars, mount state, pin and overflow menu" width="760"/>
+</p>
+
+---
+
+No account, no key, nothing to sign up for. You need macOS 13 or newer and the Xcode command line tools to build it.
+
+## Install
+
+```bash
+git clone https://github.com/gabelul/sparse-manager.git
+cd sparse-manager
+SIGN_ID=<your codesign identity hash> scripts/build.sh
+```
+
+That compiles the single Swift file, builds the `.app`, signs it and installs it to `~/Applications`.
+
+`SIGN_ID` should be a real Apple Development identity (`security find-identity -v -p codesigning`). Ad-hoc signing (`-`) works, but macOS asks for removable-volume access again after every rebuild.
+
+---
 
 ## What it does
 
-- Lists every `.sparsebundle` under `/Volumes/MyEXT` (root, `SparseVolumes/`, one level of subfolders)
-- Mount / eject, with used vs. ceiling size
-- Create, resize (grow is instant, shrink is limited by used space), delete to Trash
-- Move a bundle into `MyEXT/SparseVolumes/` (eject, move, re-attach)
-- Pin a bundle to auto-mount at login
-- Mounts `MyEXT` itself if the drive is plugged in but macOS hasn't mounted it yet
+- Lists every `.sparsebundle` on `/Volumes/MyEXT` (the root, `SparseVolumes/`, one level of subfolders) with a used-versus-ceiling bar
+- Mounts and ejects. The mount table decides if it worked, because `hdiutil` exit codes lie
+- Creates new bundles, resizes them (growing is instant, shrinking stops at used space), sends them to the Trash
+- Moves a bundle into `MyEXT/SparseVolumes/` (eject, move, re-attach)
+- Pins bundles to mount at login through a LaunchAgent
+- Mounts `MyEXT` itself when the drive is plugged in but macOS hasn't mounted it yet (I haven't tested a real cold plug-in yet)
 
-## Build
-
-```
-SIGN_ID=<codesign identity hash> scripts/build.sh
-```
-
-Needs macOS 13+, Xcode command line tools. Installs to `~/Applications/Sparse Manager.app`.
-
-Sign with a real Apple Development identity (`security find-identity -v -p codesigning`). Ad-hoc signing changes the app identity on every build and macOS asks for removable volume access again each time.
+The drive name `MyEXT` and the folder `SparseVolumes` are hardcoded for my setup. Change them at the top of `Sources/SparseManager.swift` and in `Resources/sparse-manager-automount.py`.
 
 ## How auto-mount works
 
-Pinned bundles are listed in `~/Library/Application Support/SparseManager/automount.conf`, one `<bundle path>|<mount point>` per line. The app installs `sparse-manager-automount.py` to `~/Library/Scripts/` and a LaunchAgent (`com.booplex.sparse-manager.automount`) that runs it at login and on every filesystem mount.
+Pinned bundles go in `~/Library/Application Support/SparseManager/automount.conf`, one `<bundle path>|<mount point>` per line. The app installs `sparse-manager-automount.py` to `~/Library/Scripts/` plus a LaunchAgent, `com.booplex.sparse-manager.automount`, that runs at login and whenever a filesystem mounts.
 
-The script waits up to two minutes for `MyEXT`, mounts it if needed, then attaches each pinned bundle that isn't already up.
+The script waits up to two minutes for `MyEXT`, mounts it if needed, then attaches every pinned bundle that isn't already up. It uses `StartOnMount` rather than `WatchPaths`: attaching a bundle writes band files inside MyEXT, which re-fires a directory watch on it and loops the agent forever.
 
-## Things that cost me hours
+Log: `~/Library/Logs/sparse-manager-automount.log`.
 
-- **`StartOnMount`, not `WatchPaths`.** Attaching a bundle writes band files inside MyEXT, which re-fires a `WatchPaths` watch on that folder. The agent looped forever. `StartOnMount` is a plain boolean and fires per mounted filesystem.
-- **Never pass `-mountpoint` to `hdiutil attach`.** macOS mounts at `/Volumes/<APFS volume name>` on its own. A failed attach with `-mountpoint` leaves an orphan directory in `/Volumes` that you can't remove without sudo.
-- **`hdiutil` exit codes lie.** It can print "attach failed" while the volume mounts fine, and a blind retry attaches the same bundle twice. Check the mount table (`mount`), not the exit code.
-- **`hdiutil info` image-path goes stale** after a bundle is moved while mounted. The live path is in `lsof -p <hdid-pid>`. Safest is eject, move, re-attach.
-- **Half-attached images.** "no mountable file systems" often means the image is attached but its volume never mounted. Detach the whole-disk device (`hdiutil detach /dev/diskN`), not the mount point.
-- **`diskutil image attach` is ~12x faster than `hdiutil attach`** when DiskImages is in a bad state (hdiutil waits ~125 s on a helper timeout), but launchd refuses it with "Operation not permitted". The script tries hdiutil first, with a 150 s leash, and falls back to diskutil. `diskutil image` has no `detach`; use `hdiutil detach`.
-- **Never scan the drive on the main thread.** An unbounded directory walk of MyEXT blocked the UI for 9 s on a busy drive. Scans run on a background queue, depth-limited to 2, and never descend into a bundle.
-- **`lsof` without `-p` on this machine hangs for minutes** and its zombies hold `diskarbitrationd` hostage. Use `ps | grep` or `lsof -p`.
-- **Capturing a covered LSUIElement window:** `CGWindowListCopyWindowInfo` for the window id, then `screencapture -o -l <id>`.
+## Known rough edges
+
+- When macOS disk services are in a bad state, `hdiutil attach` blocks for about 125 seconds. The script waits it out, then falls back to `diskutil image attach`, which is much faster but gets refused from a LaunchAgent. A restart clears it. Details in [docs/lessons.md](docs/lessons.md).
+- The app dies on reboot. It lives in the menu bar and isn't a login item by default.
 
 ## Layout
 
 ```
-Sources/SparseManager.swift          the whole app
-Resources/sparse-manager-automount.py  login agent script
-Resources/Info.plist, AppIcon.icns, icon-1024.png
-scripts/build.sh                     compile, bundle, sign, install
-scripts/migrate-to-folder.sh         one-off: move bundles into SparseVolumes/
+Sources/SparseManager.swift            the whole app
+Resources/sparse-manager-automount.py  the login agent script
+Resources/Info.plist, AppIcon.icns
+scripts/build.sh                       compile, bundle, sign, install
+scripts/migrate-to-folder.sh           one-off: move bundles into SparseVolumes/
+docs/lessons.md                        what went wrong, and why
+docs/design/mockup-v1.png              the design mockup the UI was built from
 ```
+
+---
+
+## Related
+
+Other tools for agents that care about quality:
+
+- **[slopbuster](https://github.com/gabelul/slopbuster)** — AI text humanizer. 100+ patterns, two-pass audit, three-tier scoring. Makes AI-generated prose, code comments, and academic writing sound human.
+- **[pixelslop](https://github.com/gabelul/pixelslop)** — Design quality scanner. Opens real pages in Playwright, measures actual pixels, catches visual AI slop.
+- **[pixeltamer](https://github.com/gabelul/pixeltamer-gpt-image-skill)** — Generate, edit, and compose images with gpt-image-2. Real design output, not mangled AI text.
+- **[stitch-kit](https://github.com/gabelul/stitch-kit)** — Design superpowers for AI coding agents. 35 skills for ideation, generation, iteration, and production conversion via Google Stitch MCP.
+
+---
+
+Built by Gabi @ [Booplex.com](https://booplex.com) — because exFAT and symlinks don't mix. MIT.

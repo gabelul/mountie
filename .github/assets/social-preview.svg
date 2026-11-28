@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" fill="none">
+  <defs>
+    <linearGradient id="bg2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#16110e"/>
+      <stop offset="100%" style="stop-color:#2a201a"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="640" fill="url(#bg2)"/>
+  <text x="640" y="180" font-family="system-ui, -apple-system, sans-serif" font-size="72" font-weight="800" fill="#f2e8d9" text-anchor="middle">Sparse Manager</text>
+  <text x="640" y="235" font-family="system-ui, -apple-system, sans-serif" font-size="24" fill="#a69584" text-anchor="middle" font-weight="400">APFS volumes on an exFAT drive, one click each</text>
+  <line x1="400" y1="270" x2="880" y2="270" stroke="#ffffff15"/>
+  <text x="240" y="340" font-family="ui-monospace, monospace" font-size="42" fill="#e27c52" text-anchor="middle" font-weight="700">7</text>
+  <text x="240" y="370" font-family="system-ui, -apple-system, sans-serif" font-size="16" fill="#a69584" text-anchor="middle">volumes listed</text>
+  <text x="560" y="340" font-family="ui-monospace, monospace" font-size="42" fill="#e27c52" text-anchor="middle" font-weight="700">1</text>
+  <text x="560" y="370" font-family="system-ui, -apple-system, sans-serif" font-size="16" fill="#a69584" text-anchor="middle">Swift file</text>
+  <text x="880" y="340" font-family="ui-monospace, monospace" font-size="42" fill="#7fb583" text-anchor="middle" font-weight="700">0</text>
+  <text x="880" y="370" font-family="system-ui, -apple-system, sans-serif" font-size="16" fill="#a69584" text-anchor="middle">accounts needed</text>
+  <text x="640" y="460" font-family="ui-monospace, monospace" font-size="16" fill="#a69584" text-anchor="middle">exFAT: no symlinks, no resize</text>
+  <text x="640" y="490" font-family="system-ui, -apple-system, sans-serif" font-size="22" fill="#555" text-anchor="middle">&#8595;</text>
+  <text x="640" y="520" font-family="ui-monospace, monospace" font-size="16" fill="#7fb583" text-anchor="middle">APFS sparsebundle: symlinks, venvs, git, resize</text>
+  <text x="640" y="610" font-family="system-ui, -apple-system, sans-serif" font-size="14" fill="#555" text-anchor="middle">gabelul/sparse-manager  &#183;  MIT  &#183;  Booplex</text>
+</svg>
