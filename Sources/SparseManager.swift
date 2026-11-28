@@ -684,12 +684,14 @@ struct UsageBar: View {
 struct PillButtonStyle: ButtonStyle {
     var filled: Bool
     var compact = false
+    var width: CGFloat? = nil
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: compact ? 12 : 13, weight: .semibold, design: .rounded))
-            .padding(.horizontal, compact ? 12 : 16)
+            .padding(.horizontal, width == nil ? (compact ? 12 : 16) : 0)
             .padding(.vertical, compact ? 5 : 7)
+            .frame(width: width)
             .foregroundStyle(filled ? Color.white : Theme.ink)
             .background(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -742,9 +744,11 @@ struct PopoverRow: View {
             if store.isBusy(e.url.path) {
                 ProgressView().controlSize(.small)
             } else if e.isMounted {
-                Button("Eject") { store.eject(e) }.buttonStyle(PillButtonStyle(filled: false, compact: true))
+                Button("Eject") { store.eject(e) }
+                    .buttonStyle(PillButtonStyle(filled: false, compact: true, width: 66))
             } else {
-                Button("Mount") { store.mount(e) }.buttonStyle(PillButtonStyle(filled: true, compact: true))
+                Button("Mount") { store.mount(e) }
+                    .buttonStyle(PillButtonStyle(filled: true, compact: true, width: 66))
             }
         }
         .padding(8)
@@ -782,10 +786,10 @@ struct ManagerRow: View {
             } else {
                 if e.isMounted {
                     Button("Eject") { store.eject(e) }
-                        .buttonStyle(PillButtonStyle(filled: false))
+                        .buttonStyle(PillButtonStyle(filled: false, width: 84))
                 } else {
                     Button("Mount") { store.mount(e) }
-                        .buttonStyle(PillButtonStyle(filled: true))
+                        .buttonStyle(PillButtonStyle(filled: true, width: 84))
                 }
                 Button { store.toggleAutoMount(e) } label: {
                     Image(systemName: pinned ? "pin.fill" : "pin")
@@ -1061,32 +1065,28 @@ struct PopoverContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Image(systemName: "opticaldiscdrive").foregroundStyle(.secondary)
-                Text("Sparse volumes · MyEXT").font(.headline)
+            HStack(spacing: 8) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 26, height: 26)
+                Text("Sparse Manager")
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundStyle(Theme.ink)
                 Spacer()
-                Button {
-                    showCreate = true
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                }
-                .buttonStyle(.borderless)
-                .help("Create new volume")
-                Button {
-                    store.refresh()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.borderless)
-                .help("Refresh")
+                Button { showCreate = true } label: { Image(systemName: "plus") }
+                    .buttonStyle(IconButtonStyle())
+                    .help("Create new volume")
+                Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(IconButtonStyle())
+                    .help("Refresh")
             }
 
             if !store.myextPresent {
                 Label("MyEXT is not connected", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12)).foregroundStyle(Theme.muted)
             } else if store.entries.isEmpty {
                 Text("No .sparsebundle images found on MyEXT")
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12)).foregroundStyle(Theme.muted)
             } else {
                 ForEach(store.entries) { e in
                     PopoverRow(e: e)
@@ -1094,23 +1094,25 @@ struct PopoverContent: View {
             }
 
             if let err = store.lastError {
-                Text(err).font(.caption).foregroundStyle(.red)
+                Text(err).font(.caption).foregroundStyle(Color(nsColor: NSColor(hex: 0xC0392B)))
             }
 
-            Divider()
             HStack {
                 Button("Open Manager") {
                     showCreate = false
                     ManagerWindowController.shared.show()
                 }
-                .controlSize(.small)
+                .buttonStyle(PillButtonStyle(filled: false, compact: true))
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11)).foregroundStyle(Theme.muted)
             }
         }
         .padding(12)
         .frame(width: 380)
+        .background(Theme.paper)
+        .tint(Theme.terracotta)
         .sheet(isPresented: $showCreate) { CreateSheet() }
     }
 }

@@ -6,7 +6,13 @@
 
 **A macOS menu bar app that mounts, ejects, resizes and auto-mounts the APFS sparsebundles living on your exFAT external drive.**
 
-My 1 TB SSD is exFAT, which can't be resized and can't hold a symlink. Python venvs, node_modules and git worktrees all want symlinks, so I started keeping them inside sparsebundles: an APFS volume that sits on the drive as a folder of 8 MB band files and only takes the space it uses. Then I had seven of them, a pile of `hdiutil` incantations I kept looking up, and a LaunchAgent that looped forever. So I packaged the lot.
+I made this out of necessity, not because I wanted another app.
+
+My Mac is always almost full and I have a lot of projects. So everything lives on a 1 TB external SSD. Problem is, that drive is exFAT, and APFS just wasn't an option on it. And exFAT is miserable for dev work: it can't hold a symlink, so venvs and node_modules break, it can't be resized, and every file I touch gets a `._` AppleDouble twin sitting next to it. Git trips on them. Finder's sidebar gets weird about the whole drive.
+
+I found the way out by accident. I made a sparsebundle for one project, just to get a real filesystem, and everything simply worked. It's an APFS volume that lives on the exFAT drive as a folder of 8 MB band files. Symlinks work, no `._` litter, and it only takes the space it actually uses.
+
+Then I had seven of them. Seven volumes, a pile of `hdiutil` commands I kept googling, and an auto-mount agent that looped forever until I figured out why. So I wrapped the whole mess in a menu bar app. It's very much built for my setup, and it works.
 
 <p align="center">
   <img src=".github/assets/demo-1.png" alt="Sparse Manager window listing sparsebundles with usage bars, mount state, pin and overflow menu" width="760"/>
@@ -79,4 +85,4 @@ Other tools for agents that care about quality:
 
 ---
 
-Built by Gabi @ [Booplex.com](https://booplex.com) — because exFAT and symlinks don't mix. MIT.
+Built by Gabi @ [Booplex.com](https://booplex.com) — because exFAT and symlinks don't mix, and my Mac has no room left. MIT.
