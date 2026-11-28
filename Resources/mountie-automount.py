@@ -1,8 +1,8 @@
 #!/usr/bin/python3
-"""Sparse Manager - mount registered sparsebundles.
+"""Mountie - mount registered sparsebundles.
 
-Runs at login (RunAtLoad) and whenever MyEXT is attached (WatchPaths).
-Registry: ~/Library/Application Support/SparseManager/automount.conf
+Runs at login (RunAtLoad) and whenever a filesystem mounts (StartOnMount).
+Registry: ~/Library/Application Support/Mountie/automount.conf
 One entry per line:
 
     <bundle path>|<mount point>
@@ -21,9 +21,9 @@ import subprocess
 import time
 
 HOME = os.path.expanduser("~")
-CONF = os.path.join(HOME, "Library/Application Support/SparseManager/automount.conf")
-LOG = os.path.join(HOME, "Library/Logs/sparse-manager-automount.log")
-LOCK = os.path.join(HOME, "Library/Caches/SparseManager/automount.lock")
+CONF = os.path.join(HOME, "Library/Application Support/Mountie/automount.conf")
+LOG = os.path.join(HOME, "Library/Logs/mountie-automount.log")
+LOCK = os.path.join(HOME, "Library/Caches/Mountie/automount.lock")
 
 
 def log(message):
@@ -247,27 +247,42 @@ def attach(bundle, mount=""):
     return False, detail
 
 
-def wait_for_drive(timeout=120):
-    """Wait for /Volumes/MyEXT, asking diskutil to mount it when it is
-    attached but unmounted. After boot the external can show up late.
-    Returns True once the drive is mounted."""
+def drives_for(registry):
+    """Volume roots (/Volumes/<name>) that hold the registered bundles."""
+    drives = []
+    for bundle, _ in registry:
+        parts = bundle.split("/")
+        if len(parts) > 3 and parts[1] == "Volumes":
+            root = "/Volumes/" + parts[2]
+            if root not in drives:
+                drives.append(root)
+    return drives
+
+
+def wait_for_drives(drives, timeout=120):
+    """Wait for every drive that holds a pinned bundle, asking diskutil to
+    mount it when it is attached but unmounted. After boot an external drive
+    can show up late. Returns the drives that are mounted when time runs out."""
     deadline = time.time() + timeout
-    while time.time() < deadline:
-        if os.path.ismount("/Volumes/MyEXT"):
-            return True
+    pending = list(drives)
+    while pending and time.time() < deadline:
+        pending = [d for d in pending if not os.path.ismount(d)]
+        if not pending:
+            break
         try:
             out = subprocess.run(["/usr/sbin/diskutil", "list", "-plist"],
                                  capture_output=True, timeout=30).stdout
             for disk in plistlib.loads(out).get("AllDisksAndPartitions", []):
                 for part in disk.get("Partitions", []):
-                    if part.get("VolumeName") == "MyEXT" and not part.get("MountPoint"):
-                        log("mounting MyEXT (%s)" % part.get("DeviceIdentifier"))
+                    name = part.get("VolumeName")
+                    if name and "/Volumes/" + name in pending and not part.get("MountPoint"):
+                        log("mounting drive %s (%s)" % (name, part.get("DeviceIdentifier")))
                         subprocess.run(["/usr/sbin/diskutil", "mount", part["DeviceIdentifier"]],
                                        capture_output=True, timeout=60)
         except Exception as exc:
             log("drive check failed: %s" % exc)
         time.sleep(5)
-    return os.path.ismount("/Volumes/MyEXT")
+    return [d for d in drives if os.path.ismount(d)]
 
 
 def main():
@@ -288,9 +303,10 @@ def main():
     except OSError:
         handle = None
 
-    if not wait_for_drive():
-        log("MyEXT not available, giving up")
-        return
+    drives = drives_for(registry)
+    up = wait_for_drives(drives)
+    for gone in [d for d in drives if d not in up]:
+        log("drive not available, skipping its bundles: %s" % gone)
 
     table = mount_table()
     for bundle, mount in registry:

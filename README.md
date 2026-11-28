@@ -1,10 +1,10 @@
 <p align="center">
-  <img src=".github/assets/banner.svg" alt="Sparse Manager: a menu bar remote control for APFS sparsebundles on an exFAT drive" width="100%"/>
+  <img src=".github/assets/banner.svg" alt="Mountie: a menu bar remote control for APFS sparsebundles" width="100%"/>
 </p>
 
-# Sparse Manager
+# Mountie
 
-**A macOS menu bar app that mounts, ejects, resizes and auto-mounts the APFS sparsebundles living on your exFAT external drive.**
+**A macOS menu bar app that mounts, ejects, resizes and auto-mounts the APFS sparsebundles stored on any folder or external drive.**
 
 I made this out of necessity, not because I wanted another app.
 
@@ -15,59 +15,70 @@ I found the way out by accident. I made a sparsebundle for one project, just to 
 Then I had seven of them. Seven volumes, a pile of `hdiutil` commands I kept googling, and an auto-mount agent that looped forever until I figured out why. So I wrapped the whole mess in a menu bar app. It's very much built for my setup, and it works.
 
 <p align="center">
-  <img src=".github/assets/demo-1.png" alt="Sparse Manager window listing sparsebundles with usage bars, mount state, pin and overflow menu" width="760"/>
+  <img src=".github/assets/demo-1.png" alt="Mountie window listing sparsebundles with usage bars, mount state, pin and overflow menu" width="760"/>
 </p>
 
 ---
 
-No account, no key, nothing to sign up for. You need macOS 13 or newer and the Xcode command line tools to build it.
+No account, no key, nothing to sign up for. macOS 13 or newer.
 
 ## Install
 
+**Download:** grab `Mountie-<version>.dmg` from [Releases](https://github.com/gabelul/mountie/releases), drag Mountie to Applications.
+
+The app isn't notarized (that needs a paid Apple Developer ID and I'm not putting my name on a certificate for a side tool), so macOS will refuse to open it the first time. Once:
+
+1. Open Mountie. macOS says it can't verify it. Click Done.
+2. System Settings, Privacy & Security, scroll down, click **Open Anyway** next to Mountie.
+3. Open it again and confirm.
+
+If you'd rather not trust a binary from a stranger, and that's fair, build it yourself. It's one Swift file:
+
 ```bash
-git clone https://github.com/gabelul/sparse-manager.git
-cd sparse-manager
-SIGN_ID=<your codesign identity hash> scripts/build.sh
+git clone https://github.com/gabelul/mountie.git
+cd mountie
+scripts/build.sh
 ```
 
-That compiles the single Swift file, builds the `.app`, signs it and installs it to `~/Applications`.
+That compiles it, builds the `.app` and installs it to `~/Applications`. Needs the Xcode command line tools (`xcode-select --install`).
 
-`SIGN_ID` should be a real Apple Development identity (`security find-identity -v -p codesigning`). Ad-hoc signing (`-`) works, but macOS asks for removable-volume access again after every rebuild.
+First launch: click **Add folder…** and point it at the folder or drive that holds your `.sparsebundle` images. Mountie looks two levels down. New volumes you create go in the first folder you added.
 
 ---
 
 ## What it does
 
-- Lists every `.sparsebundle` on `/Volumes/MyEXT` (the root, `SparseVolumes/`, one level of subfolders) with a used-versus-ceiling bar
+- Lists every `.sparsebundle` in the folders you pick, with a used-versus-ceiling bar
 - Mounts and ejects. The mount table decides if it worked, because `hdiutil` exit codes lie
 - Creates new bundles, resizes them (growing is instant, shrinking stops at used space), sends them to the Trash
-- Moves a bundle into `MyEXT/SparseVolumes/` (eject, move, re-attach)
+- Moves a bundle into a `SparseVolumes/` folder inside your first folder (eject, move, re-attach)
 - Pins bundles to mount at login through a LaunchAgent
-- Mounts `MyEXT` itself when the drive is plugged in but macOS hasn't mounted it yet (I haven't tested a real cold plug-in yet)
+- Remounts the drive a folder lives on when it's plugged in but macOS hasn't mounted it yet (I haven't tested a real cold plug-in yet)
 
-The drive name `MyEXT` and the folder `SparseVolumes` are hardcoded for my setup. Change them at the top of `Sources/SparseManager.swift` and in `Resources/sparse-manager-automount.py`.
+Built and tested on my own setup: one exFAT SSD, seven volumes. If yours behaves differently, [open an issue](https://github.com/gabelul/mountie/issues/new?template=volume-misbehaves.md).
 
 ## How auto-mount works
 
-Pinned bundles go in `~/Library/Application Support/SparseManager/automount.conf`, one `<bundle path>|<mount point>` per line. The app installs `sparse-manager-automount.py` to `~/Library/Scripts/` plus a LaunchAgent, `com.booplex.sparse-manager.automount`, that runs at login and whenever a filesystem mounts.
+Pinned bundles go in `~/Library/Application Support/Mountie/automount.conf`, one `<bundle path>|<mount point>` per line. The app installs `mountie-automount.py` to `~/Library/Scripts/` plus a LaunchAgent, `com.booplex.mountie.automount`, that runs at login and whenever a filesystem mounts.
 
-The script waits up to two minutes for `MyEXT`, mounts it if needed, then attaches every pinned bundle that isn't already up. It uses `StartOnMount` rather than `WatchPaths`: attaching a bundle writes band files inside MyEXT, which re-fires a directory watch on it and loops the agent forever.
+The script waits up to two minutes for the drives your pinned bundles live on, mounts them if needed, then attaches every pinned bundle that isn't already up. It uses `StartOnMount` rather than `WatchPaths`: attaching a bundle writes band files inside the drive, which re-fires a directory watch on it and loops the agent forever.
 
-Log: `~/Library/Logs/sparse-manager-automount.log`.
+Log: `~/Library/Logs/mountie-automount.log`.
 
 ## Known rough edges
 
 - When macOS disk services are in a bad state, `hdiutil attach` blocks for about 125 seconds. The script waits it out, then falls back to `diskutil image attach`, which is much faster but gets refused from a LaunchAgent. A restart clears it. Details in [docs/lessons.md](docs/lessons.md).
-- The app dies on reboot. It lives in the menu bar and isn't a login item by default.
+- The app dies on reboot. It lives in the menu bar and isn't a login item by default (System Settings, General, Login Items).
+- Not notarized, see Install.
 
 ## Layout
 
 ```
-Sources/SparseManager.swift            the whole app
-Resources/sparse-manager-automount.py  the login agent script
+Sources/Mountie.swift                  the whole app
+Resources/mountie-automount.py         the login agent script
 Resources/Info.plist, AppIcon.icns
 scripts/build.sh                       compile, bundle, sign, install
-scripts/migrate-to-folder.sh           one-off: move bundles into SparseVolumes/
+scripts/make-dmg.sh                    build the release DMG
 docs/lessons.md                        what went wrong, and why
 docs/design/mockup-v1.png              the design mockup the UI was built from
 ```

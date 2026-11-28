@@ -2,7 +2,7 @@
 
 Where: `/projects`, same format as the other entries. The site is DB-managed through `/hq`, so this is copy to paste in, not a code change.
 
-**Title:** Sparse Manager
+**Title:** Mountie
 
 **One line:** A menu bar app that keeps APFS volumes on a drive that isn't APFS.
 
@@ -14,7 +14,7 @@ I found the way around it by accident: a sparsebundle is a real APFS volume stor
 
 It's one Swift file and it's built for my setup. If you have the same problem, the notes on what broke (`hdiutil` exit codes lie, among other things) are in the repo and probably more useful than the app.
 
-**Links:** GitHub `gabelul/sparse-manager` · demo video
+**Links:** GitHub `gabelul/mountie` · demo video
 
 **Image:** `.github/assets/demo-1.png` (real screenshot, not the mockup)
 

@@ -18,7 +18,7 @@ labels: bug
 ```
 hdiutil info
 mount | grep /Volumes
-tail -20 ~/Library/Logs/sparse-manager-automount.log
+tail -20 ~/Library/Logs/mountie-automount.log
 ```
 
 ## macOS version

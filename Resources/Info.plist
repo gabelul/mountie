@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Sparse Manager</string>
-  <key>CFBundleDisplayName</key><string>Sparse Manager</string>
-  <key>CFBundleIdentifier</key><string>com.booplex.sparse-manager</string>
-  <key>CFBundleExecutable</key><string>Sparse Manager</string>
+  <key>CFBundleName</key><string>Mountie</string>
+  <key>CFBundleDisplayName</key><string>Mountie</string>
+  <key>CFBundleIdentifier</key><string>com.booplex.mountie</string>
+  <key>CFBundleExecutable</key><string>Mountie</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>

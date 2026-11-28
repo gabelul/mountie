@@ -1,27 +1,39 @@
 #!/bin/bash
-# Build, bundle, sign and install Sparse Manager.
-# Usage: scripts/build.sh [--no-launch]
-# Signing identity: set SIGN_ID to a codesign identity hash. Use a real
-# Apple Development identity, not ad-hoc (-), or macOS resets the removable
-# volume permission (TCC) on every rebuild.
+# Build and bundle Mountie.
+#   scripts/build.sh              build + install to ~/Applications + launch
+#   scripts/build.sh --no-launch  build + install, do not launch
+#   scripts/build.sh --dist       build into ./dist only (used by make-dmg.sh)
+#
+# Signing: SIGN_ID is a codesign identity. Default is ad-hoc ("-"), which
+# works but makes macOS ask again for removable-volume access after every
+# rebuild. If you have a certificate, SIGN_ID="Apple Development: ..." keeps
+# the permission stable.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-APP="$HOME/Applications/Sparse Manager.app"
 SIGN_ID="${SIGN_ID:--}"
+if [ "${1:-}" = "--dist" ]; then
+  # Build on the internal disk: exFAT drives sprinkle ._ files into the
+  # bundle and codesign then refuses to sign it.
+  APP="${DIST_APP:-$(mktemp -d)/Mountie.app}"
+  mkdir -p "$(dirname "$APP")"
+else
+  APP="$HOME/Applications/Mountie.app"
+fi
 
 swiftc -O -parse-as-library -framework SwiftUI -framework AppKit \
-  Sources/SparseManager.swift -o build-binary
+  Sources/Mountie.swift -o "${TMPDIR:-/tmp}/mountie-build"
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-mv build-binary "$APP/Contents/MacOS/Sparse Manager"
+mv "${TMPDIR:-/tmp}/mountie-build" "$APP/Contents/MacOS/Mountie"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-cp Resources/AppIcon.icns Resources/sparse-manager-automount.py "$APP/Contents/Resources/"
+cp Resources/AppIcon.icns Resources/mountie-automount.py "$APP/Contents/Resources/"
 codesign --force --deep -s "$SIGN_ID" "$APP"
 echo "built: $APP"
 
+if [ "${1:-}" = "--dist" ]; then exit 0; fi
 if [ "${1:-}" != "--no-launch" ]; then
-  pkill -f "Sparse Manager.app" 2>/dev/null || true
+  pkill -x Mountie 2>/dev/null || true
   sleep 1
   open -a "$APP"
 fi

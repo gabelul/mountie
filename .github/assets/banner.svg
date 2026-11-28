@@ -6,7 +6,7 @@
     </linearGradient>
   </defs>
   <rect width="1200" height="400" fill="url(#bg)" rx="12"/>
-  <text x="60" y="80" font-family="system-ui, -apple-system, sans-serif" font-size="48" font-weight="800" fill="#f2e8d9">Sparse Manager</text>
+  <text x="60" y="80" font-family="system-ui, -apple-system, sans-serif" font-size="48" font-weight="800" fill="#f2e8d9">Mountie</text>
   <text x="60" y="115" font-family="system-ui, -apple-system, sans-serif" font-size="18" fill="#a69584" font-weight="400">A menu bar remote control for APFS sparsebundles on an exFAT drive</text>
 
   <rect x="60" y="145" width="520" height="200" rx="8" fill="#2e2722" stroke="#8c7b6b66" stroke-width="1"/>
@@ -20,7 +20,7 @@
   <text x="600" y="255" font-family="system-ui, sans-serif" font-size="28" fill="#a69584">&#8594;</text>
 
   <rect x="640" y="145" width="500" height="200" rx="8" fill="#2e2722" stroke="#e27c5266" stroke-width="1"/>
-  <text x="660" y="175" font-family="ui-monospace, monospace" font-size="13" fill="#e27c52" font-weight="600">Sparse Manager</text>
+  <text x="660" y="175" font-family="ui-monospace, monospace" font-size="13" fill="#e27c52" font-weight="600">Mountie</text>
   <line x1="660" y1="188" x2="1120" y2="188" stroke="#ffffff11"/>
   <text x="660" y="212" font-family="ui-monospace, monospace" font-size="12.5" fill="#f2e8d9">audio        mounted   30.0 / 64 GB</text>
   <text x="660" y="237" font-family="ui-monospace, monospace" font-size="12.5" fill="#f2e8d9">keycrew-dev  ejected   27.6 / 60 GB</text>

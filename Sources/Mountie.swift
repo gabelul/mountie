@@ -1,4 +1,5 @@
-// Sparse Manager — menu bar app + manager window to manage APFS sparsebundle volumes on MyEXT.
+// Mountie — menu bar app + manager window to manage APFS sparsebundle volumes
+// stored on any folder or drive you point it at.
 // Lists *.sparsebundle images, shows used/limit, mount/eject, create new, resize, delete to Trash.
 
 import SwiftUI
@@ -72,7 +73,12 @@ final class Store: ObservableObject {
     static let shared = Store()
 
     @Published var entries: [ImageEntry] = []
-    @Published var myextPresent = true
+    /// Folders to scan for sparsebundles, saved in UserDefaults.
+    @Published var folders: [String] = UserDefaults.standard.stringArray(forKey: "scanFolders") ?? []
+    /// Configured folders that are not reachable right now (drive unplugged).
+    @Published var missing: [String] = []
+    /// False until the first scan finishes, so the empty state does not flash at launch.
+    @Published var scanned = false
     @Published var busy: Set<String> = []
     @Published var lastError: String?
     @Published var pendingDelete: ImageEntry?
@@ -81,13 +87,46 @@ final class Store: ObservableObject {
     /// Bundle paths registered for automatic mounting at login.
     @Published var autoMounted: Set<String> = []
 
-    let root = URL(fileURLWithPath: "/Volumes/MyEXT")
+    var hasFolders: Bool { !folders.isEmpty }
+    /// New volumes are created here.
+    var primary: URL? { folders.first.map { URL(fileURLWithPath: $0) } }
+
+    private func saveFolders() {
+        UserDefaults.standard.set(folders, forKey: "scanFolders")
+        refresh()
+    }
+
+    func addFolder(_ url: URL) {
+        let path = url.standardizedFileURL.path
+        guard !folders.contains(path) else { return }
+        folders.append(path)
+        saveFolders()
+    }
+
+    func removeFolder(_ path: String) {
+        folders.removeAll { $0 == path }
+        saveFolders()
+    }
+
+    /// Ask the user for a folder to scan.
+    func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Scan this folder"
+        panel.message = "Pick the folder or drive that holds your .sparsebundle images."
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url { addFolder(url) }
+    }
     private var timer: Timer?
-    private let scanQueue = DispatchQueue(label: "com.booplex.sparse-manager.scan", qos: .utility)
+    private let scanQueue = DispatchQueue(label: "com.booplex.mountie.scan", qos: .utility)
     private var refreshing = false
 
     private init() {
+        Self.migrateLegacy()
         autoMounted = Set(loadAutoMount().keys)
+        if !autoMounted.isEmpty && !FileManager.default.fileExists(atPath: Self.agentURL.path) { installAgent() }
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
             self?.refresh()
@@ -98,50 +137,59 @@ final class Store: ObservableObject {
 
     private static var lastDriveAttempt = Date.distantPast
 
-    /// If a MyEXT partition is attached but unmounted, ask diskutil to mount it.
-    /// Throttled to one attempt per 15s so a missing drive does not spawn a
-    /// diskutil every refresh tick. Returns true when a mount was attempted
-    /// and succeeded.
-    static func mountDriveIfPresent() -> Bool {
-        guard Date().timeIntervalSince(lastDriveAttempt) > 15 else { return false }
+    /// If a drive that holds a configured folder is attached but unmounted,
+    /// ask diskutil to mount it. Throttled to one attempt per 15s so a missing
+    /// drive does not spawn a diskutil every refresh tick.
+    static func mountDrivesIfPresent(for folders: [String]) {
+        guard Date().timeIntervalSince(lastDriveAttempt) > 15 else { return }
         lastDriveAttempt = Date()
+        let wanted = Set(folders.compactMap { f -> String? in
+            let parts = f.split(separator: "/")
+            return parts.count >= 2 && parts[0] == "Volumes" ? String(parts[1]) : nil
+        })
+        guard !wanted.isEmpty else { return }
         let (st, data) = Shell.capture("/usr/sbin/diskutil", ["list", "-plist"])
         guard st == 0,
               let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
-              let disks = plist["AllDisksAndPartitions"] as? [[String: Any]] else { return false }
+              let disks = plist["AllDisksAndPartitions"] as? [[String: Any]] else { return }
         for disk in disks {
             for part in disk["Partitions"] as? [[String: Any]] ?? [] {
-                if part["VolumeName"] as? String == "MyEXT",
+                if let name = part["VolumeName"] as? String, wanted.contains(name),
                    part["MountPoint"] == nil,
                    let id = part["DeviceIdentifier"] as? String {
-                    return Shell.run("/usr/sbin/diskutil", ["mount", id]) == 0
+                    _ = Shell.run("/usr/sbin/diskutil", ["mount", id])
                 }
             }
         }
-        return false
     }
 
-    /// Snapshot scan, off the main thread — MyEXT can stall seconds on metadata IO
-    /// (exFAT + concurrent writes from other processes), so we never block the UI.
-    /// The timer keeps calling this; overlapping scans are skipped via `refreshing`.
+    /// Snapshot scan, off the main thread: a slow external drive can stall for
+    /// seconds on metadata IO, so the UI never waits on it. The timer keeps
+    /// calling this; overlapping scans are skipped via `refreshing`.
     func refresh() {
         guard !refreshing else { return }
         refreshing = true
+        let folders = self.folders
         scanQueue.async { [weak self] in
             guard let self else { return }
             let fm = FileManager.default
-            var myext = fm.fileExists(atPath: self.root.path)
+            var missing = folders.filter { !fm.fileExists(atPath: $0) }
             // Drive is plugged in but macOS has not mounted it yet (slow after boot).
-            if !myext && Self.mountDriveIfPresent() {
-                myext = fm.fileExists(atPath: self.root.path)
+            if !missing.isEmpty {
+                Self.mountDrivesIfPresent(for: missing)
+                missing = folders.filter { !fm.fileExists(atPath: $0) }
             }
 
-            // Collect sparsebundles a few levels deep (e.g. DevCache/keycrew-dev.sparsebundle)
-            // WITHOUT walking the whole drive — MyEXT holds big project trees.
+            // Look a couple of levels deep (e.g. DevCache/project.sparsebundle)
+            // WITHOUT walking the whole drive.
+            var seen = Set<String>()
             var bundles: [URL] = []
-            if myext {
-                bundles = Self.findBundles(root: self.root, maxDepth: 2)
+            for f in folders where !missing.contains(f) {
+                for b in Self.findBundles(root: URL(fileURLWithPath: f), maxDepth: 2) where seen.insert(b.path).inserted {
+                    bundles.append(b)
+                }
             }
+            bundles.sort { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
 
             // Map mounted sparsebundles to their images.
             // hdiutil's "image-path" is the path at attach time and goes stale after
@@ -156,7 +204,7 @@ final class Store: ObservableObject {
                     guard let ents = img["system-entities"] as? [[String: Any]],
                           let mp = ents.compactMap({ $0["mount-point"] as? String }).first else { continue }
                     let pid = (img["hdid-pid"] as? NSNumber)?.intValue ?? 0
-                    if let live = pid > 0 ? Self.liveImagePath(pid: pid) : nil {
+                    if let live = pid > 0 ? Self.liveImagePath(pid: pid, folders: folders) : nil {
                         mounts[live] = mp
                     } else if let ip = img["image-path"] as? String {
                         mounts[ip] = mp
@@ -186,8 +234,9 @@ final class Store: ObservableObject {
             }
 
             DispatchQueue.main.async {
-                self.myextPresent = myext
+                self.missing = missing
                 self.entries = result
+                self.scanned = true
                 self.refreshing = false
             }
         }
@@ -196,17 +245,19 @@ final class Store: ObservableObject {
     /// Live path of the sparsebundle backing the given hdid process.
     /// The hdid helper keeps the band files open, so lsof reports the current
     /// on-disk path even after the bundle was moved.
-    private static func liveImagePath(pid: Int) -> String? {
+    private static func liveImagePath(pid: Int, folders: [String]) -> String? {
         let (st, data) = Shell.capture("/usr/sbin/lsof", ["-p", String(pid)])
         guard st == 0 else { return nil }
         let text = String(decoding: data, as: UTF8.self)
         for line in text.split(separator: "\n") {
-            guard let range = line.range(of: "/Volumes/MyEXT/") else { continue }
-            var path = String(line[range.lowerBound...])
-            if let bands = path.range(of: "/bands") {
-                path = String(path[..<bands.lowerBound])
+            for f in folders {
+                guard let range = line.range(of: f + "/") else { continue }
+                var path = String(line[range.lowerBound...])
+                if let bands = path.range(of: "/bands") {
+                    path = String(path[..<bands.lowerBound])
+                }
+                if path.hasSuffix(".sparsebundle") { return path }
             }
-            if path.hasSuffix(".sparsebundle") { return path }
         }
         return nil
     }
@@ -261,11 +312,11 @@ final class Store: ObservableObject {
     // MARK: Auto-mount registry
 
     private static let confURL = URL(fileURLWithPath:
-        NSHomeDirectory() + "/Library/Application Support/SparseManager/automount.conf")
+        NSHomeDirectory() + "/Library/Application Support/Mountie/automount.conf")
     private static let agentURL = URL(fileURLWithPath:
-        NSHomeDirectory() + "/Library/LaunchAgents/com.booplex.sparse-manager.automount.plist")
+        NSHomeDirectory() + "/Library/LaunchAgents/com.booplex.mountie.automount.plist")
     private static let scriptURL = URL(fileURLWithPath:
-        NSHomeDirectory() + "/Library/Scripts/sparse-manager-automount.py")
+        NSHomeDirectory() + "/Library/Scripts/mountie-automount.py")
 
     /// Read the registry: bundle path -> preferred mount point.
     func loadAutoMount() -> [String: String] {
@@ -313,11 +364,29 @@ final class Store: ObservableObject {
         "/Volumes/" + e.name
     }
 
+    /// Carry the pin list over from the app's old name (Sparse Manager) and
+    /// retire its LaunchAgent so two agents never fight over the same bundles.
+    private static func migrateLegacy() {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        let oldConf = home + "/Library/Application Support/SparseManager/automount.conf"
+        let oldAgent = home + "/Library/LaunchAgents/com.booplex.sparse-manager.automount.plist"
+        if fm.fileExists(atPath: oldConf), !fm.fileExists(atPath: confURL.path) {
+            try? fm.createDirectory(at: confURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? fm.copyItem(atPath: oldConf, toPath: confURL.path)
+        }
+        if fm.fileExists(atPath: oldAgent) {
+            _ = Shell.run("/bin/launchctl", ["bootout", "gui/\(getuid())/com.booplex.sparse-manager.automount"])
+            try? fm.removeItem(atPath: oldAgent)
+            try? fm.removeItem(atPath: home + "/Library/Scripts/sparse-manager-automount.py")
+        }
+    }
+
     /// Install (or refresh) the LaunchAgent that runs the mount script.
     /// The script ships as a bundle resource and is copied into place, so the
     /// agent always runs the version that matches this build.
     private func installAgent() {
-        if let scriptSource = Bundle.main.url(forResource: "sparse-manager-automount", withExtension: "py") {
+        if let scriptSource = Bundle.main.url(forResource: "mountie-automount", withExtension: "py") {
             try? FileManager.default.removeItem(at: Self.scriptURL)
             try? FileManager.default.copyItem(at: scriptSource, to: Self.scriptURL)
         }
@@ -329,27 +398,24 @@ final class Store: ObservableObject {
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
         <plist version="1.0">
         <dict>
-          <key>Label</key><string>com.booplex.sparse-manager.automount</string>
+          <key>Label</key><string>com.booplex.mountie.automount</string>
           <key>ProgramArguments</key>
           <array>
             <string>/usr/bin/python3</string>
             <string>\(Self.scriptURL.path)</string>
           </array>
           <key>RunAtLoad</key><true/>
-          <!-- StartOnMount, not WatchPaths: mounting a bundle writes band
-               files inside MyEXT, which would re-trigger a WatchPaths
-               directory watch and loop the agent forever. -->
-          <key>StartOnMount</key>
-          <dict>
-            <key>Path</key><string>/Volumes/MyEXT</string>
-          </dict>
+          <!-- StartOnMount (a boolean), not WatchPaths: mounting a bundle
+               writes band files inside the drive, which would re-trigger a
+               WatchPaths directory watch and loop the agent forever. -->
+          <key>StartOnMount</key><true/>
         </dict>
         </plist>
         """
         try? plist.write(to: Self.agentURL, atomically: true, encoding: .utf8)
 
         // Reload the agent so changes take effect without a logout.
-        _ = Shell.run("/bin/launchctl", ["bootout", "gui/\(getuid())/com.booplex.sparse-manager.automount"])
+        _ = Shell.run("/bin/launchctl", ["bootout", "gui/\(getuid())/com.booplex.mountie.automount"])
         _ = Shell.run("/bin/launchctl", ["bootstrap", "gui/\(getuid())", Self.agentURL.path])
     }
 
@@ -430,7 +496,11 @@ final class Store: ObservableObject {
     func create(name: String, gb: Int) {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
-        let dest = root.appendingPathComponent("\(clean).sparsebundle").path
+        guard let primary = primary else {
+            lastError = "add a folder first, new volumes are created in the first one"
+            return
+        }
+        let dest = primary.appendingPathComponent("\(clean).sparsebundle").path
         setBusy(dest, true)
         DispatchQueue.global().async {
             let st = Shell.run("/usr/bin/hdiutil", [
@@ -492,12 +562,14 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Move a bundle into the organized folder (SparseVolumes) on MyEXT.
+    /// Move a bundle into SparseVolumes inside the first configured folder.
     /// Renames within the same filesystem; a mounted volume is detached and
     /// re-attached at the same mountpoint so hdiutil tracks the new path.
     func moveToFolder(_ e: ImageEntry) {
         let fm = FileManager.default
-        let folder = root.appendingPathComponent("SparseVolumes")
+        guard let primary = primary else { return }
+        let folders = self.folders
+        let folder = primary.appendingPathComponent("SparseVolumes")
         let dest = folder.appendingPathComponent(e.url.lastPathComponent)
         guard dest != e.url else { return }
         do {
@@ -516,7 +588,7 @@ final class Store: ObservableObject {
             var mp = e.mountPoint
             if mp == nil {
                 // Mounted but detected by stale path: find it via hdiutil.
-                mp = Self.mountPointForImage(e.url.path)
+                mp = Self.mountPointForImage(e.url.path, folders: folders)
                 if mp != nil { wasMounted = true }
             } else {
                 wasMounted = true
@@ -528,7 +600,10 @@ final class Store: ObservableObject {
                 try FileManager.default.moveItem(at: e.url, to: dest)
                 DispatchQueue.main.async {
                     if let m = mp {
-                        _ = Shell.run("/usr/bin/hdiutil", ["attach", dest.path, "-mountpoint", m])
+                        // No -mountpoint: macOS names the mount after the APFS volume, and a
+                        // failed attach with -mountpoint leaves an undeletable folder in /Volumes.
+                        _ = m
+                        _ = Shell.run("/usr/bin/hdiutil", ["attach", dest.path])
                     }
                     self.setBusy(e.url.path, false)
                     self.refresh()
@@ -545,7 +620,7 @@ final class Store: ObservableObject {
 
     /// Find the mount point of a sparsebundle image path, matching either the
     /// recorded image-path or the live hdid backing-store path.
-    private static func mountPointForImage(_ path: String) -> String? {
+    private static func mountPointForImage(_ path: String, folders: [String]) -> String? {
         let (st, data) = Shell.capture("/usr/bin/hdiutil", ["info", "-plist"])
         guard st == 0,
               let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
@@ -555,7 +630,7 @@ final class Store: ObservableObject {
                   let mp = ents.compactMap({ $0["mount-point"] as? String }).first else { continue }
             if let ip = img["image-path"] as? String, ip == path { return mp }
             if let pid = (img["hdid-pid"] as? NSNumber)?.intValue, pid > 0,
-               let live = liveImagePath(pid: pid), live == path { return mp }
+               let live = liveImagePath(pid: pid, folders: folders), live == path { return mp }
         }
         return nil
     }
@@ -586,13 +661,13 @@ final class ManagerWindowController {
                 backing: .buffered,
                 defer: false
             )
-            w.title = "Sparse Manager"
+            w.title = "Mountie"
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
             w.contentView = NSHostingView(rootView: ManagerView())
             w.center()
             w.isReleasedWhenClosed = false
-            w.setFrameAutosaveName("SparseManagerWindowV2")
+            w.setFrameAutosaveName("MountieWindow")
             window = w
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -782,7 +857,7 @@ struct ManagerRow: View {
 
     private var pinned: Bool { store.autoMounted.contains(e.url.path) }
     private var inFolder: Bool {
-        e.url.deletingLastPathComponent() == store.root.appendingPathComponent("SparseVolumes")
+        store.primary.map { e.url.deletingLastPathComponent() == $0.appendingPathComponent("SparseVolumes") } ?? false
     }
 
     var body: some View {
@@ -989,6 +1064,13 @@ struct ManagerView: View {
         )
     }
 
+    private var subtitle: String {
+        if !store.hasFolders { return "Pick a folder to scan" }
+        if !store.missing.isEmpty && store.entries.isEmpty { return "Drive not connected" }
+        let base = summary
+        return store.missing.isEmpty ? base : base + " · \(store.missing.count) folder not connected"
+    }
+
     private var summary: String {
         let used = store.entries.reduce(0.0) { $0 + $1.usedGB }
         let up = store.entries.filter { $0.isMounted }.count
@@ -1000,10 +1082,10 @@ struct ManagerView: View {
             HStack(spacing: 14) {
                 BrandMark(size: 46)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Sparse Manager")
+                    Text("Mountie")
                         .font(.system(size: 22, weight: .bold, design: .rounded))
                         .foregroundStyle(Theme.ink)
-                    Text(store.myextPresent ? summary : "MyEXT not connected")
+                    Text(subtitle)
                         .font(.system(size: 12)).foregroundStyle(Theme.muted)
                 }
                 Spacer()
@@ -1014,13 +1096,29 @@ struct ManagerView: View {
                     .buttonStyle(PillButtonStyle(filled: true))
             }
 
-            if !store.myextPresent {
-                VStack(spacing: 10) {
+            if !store.hasFolders {
+                VStack(spacing: 12) {
                     DriveBadge(mounted: false, size: 64)
-                    Text("MyEXT is not connected")
+                    Text("Where do your sparsebundles live?")
                         .font(.system(size: 16, weight: .semibold, design: .rounded))
                         .foregroundStyle(Theme.ink)
-                    Text("Plug it in. It gets mounted and your volumes show up here on their own.")
+                    Text("Pick a folder or an external drive. Mountie looks two levels down for .sparsebundle images.")
+                        .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                    Button("Add folder…") { store.chooseFolder() }
+                        .buttonStyle(PillButtonStyle(filled: true))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !store.scanned {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.entries.isEmpty {
+                VStack(spacing: 10) {
+                    DriveBadge(mounted: false, size: 64)
+                    Text(store.missing.isEmpty ? "No sparsebundles here yet" : "Drive not connected")
+                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Theme.ink)
+                    Text(store.missing.isEmpty
+                         ? "Create one with New volume, or add the folder that already has them."
+                         : "Plug it in. Mountie mounts the drive and your volumes show up on their own.")
                         .font(.system(size: 12)).foregroundStyle(Theme.muted)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1043,6 +1141,7 @@ struct ManagerView: View {
                 Label("Pin = mount at login", systemImage: "pin")
                     .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 Spacer()
+                FoldersMenu()
                 Button("Quit") { NSApp.terminate(nil) }
                     .buttonStyle(.plain)
                     .font(.system(size: 11)).foregroundStyle(Theme.muted)
@@ -1070,8 +1169,29 @@ struct ManagerView: View {
             }
             Button("Cancel", role: .cancel) { store.pendingDelete = nil }
         } message: {
-            Text("The image file on MyEXT moves to Trash. Mounted copy is ejected first.")
+            Text("The image file moves to Trash. A mounted copy is ejected first.")
         }
+    }
+}
+
+/// Footer menu: which folders Mountie scans.
+struct FoldersMenu: View {
+    @ObservedObject var store = Store.shared
+
+    var body: some View {
+        Menu {
+            ForEach(store.folders, id: \.self) { f in
+                Button("Stop scanning \(f)") { store.removeFolder(f) }
+            }
+            if !store.folders.isEmpty { Divider() }
+            Button("Add folder…") { store.chooseFolder() }
+        } label: {
+            Label("Folders", systemImage: "folder")
+                .font(.system(size: 11))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .foregroundStyle(Theme.muted)
     }
 }
 
@@ -1083,7 +1203,7 @@ struct PopoverContent: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 BrandMark(size: 26)
-                Text("Sparse Manager")
+                Text("Mountie")
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundStyle(Theme.ink)
                 Spacer()
@@ -1095,11 +1215,14 @@ struct PopoverContent: View {
                     .help("Refresh")
             }
 
-            if !store.myextPresent {
-                Label("MyEXT is not connected", systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 12)).foregroundStyle(Theme.muted)
+            if !store.hasFolders {
+                Button("Add folder to scan…") { store.chooseFolder() }
+                    .buttonStyle(PillButtonStyle(filled: true, compact: true))
+            } else if !store.scanned {
+                ProgressView().controlSize(.small)
             } else if store.entries.isEmpty {
-                Text("No .sparsebundle images found on MyEXT")
+                Label(store.missing.isEmpty ? "No .sparsebundle images found" : "Drive not connected",
+                      systemImage: store.missing.isEmpty ? "tray" : "exclamationmark.triangle")
                     .font(.system(size: 12)).foregroundStyle(Theme.muted)
             } else {
                 ForEach(store.entries) { e in
@@ -1132,9 +1255,9 @@ struct PopoverContent: View {
 }
 
 @main
-struct SparseManagerApp: App {
+struct MountieApp: App {
     init() {
-        // Testing hook: `open -a "Sparse Manager" --args --show` opens the window.
+        // Testing hook: `open -a Mountie --args --show` opens the window.
         if CommandLine.arguments.contains("--show") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 ManagerWindowController.shared.show()
@@ -1143,7 +1266,7 @@ struct SparseManagerApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("Sparse Manager", systemImage: "opticaldiscdrive") {
+        MenuBarExtra("Mountie", systemImage: "opticaldiscdrive") {
             PopoverContent()
         }
         .menuBarExtraStyle(.window)

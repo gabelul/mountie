@@ -18,7 +18,7 @@ The part that cost me an evening: hdiutil says "attach failed" while the volume 
 **4**
 All the other things that bit me are in docs/lessons.md. One Swift file, no accounts, no keys, built for my setup so you'll have to change the drive name.
 
-github.com/gabelul/sparse-manager
+github.com/gabelul/mountie
 
 ---
 Notes
