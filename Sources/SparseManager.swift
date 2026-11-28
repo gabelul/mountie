@@ -628,6 +628,24 @@ enum Theme {
     static let track = dyn(0xEADFCC, 0x3A312B)
 }
 
+/// Small brand mark for headers: the full icon scene turns to mush at 26 px.
+struct BrandMark: View {
+    var size: CGFloat = 26
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                .fill(LinearGradient(colors: [Color(nsColor: NSColor(hex: 0xE27C52)), Theme.terracotta],
+                                     startPoint: .top, endPoint: .bottom))
+            Image(systemName: "externaldrive.fill")
+                .font(.system(size: size * 0.48, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+        .shadow(color: Theme.terracotta.opacity(0.3), radius: 3, y: 1)
+    }
+}
+
 /// Rounded-square drive badge; sage when mounted, soft paper when ejected.
 struct DriveBadge: View {
     let mounted: Bool
@@ -980,9 +998,7 @@ struct ManagerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .frame(width: 48, height: 48)
+                BrandMark(size: 46)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Sparse Manager")
                         .font(.system(size: 22, weight: .bold, design: .rounded))
@@ -1066,9 +1082,7 @@ struct PopoverContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .frame(width: 26, height: 26)
+                BrandMark(size: 26)
                 Text("Sparse Manager")
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundStyle(Theme.ink)
