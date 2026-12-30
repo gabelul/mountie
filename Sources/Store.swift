@@ -377,6 +377,15 @@ final class Store: ObservableObject {
     func mount(_ e: ImageEntry) {
         setBusy(e.url.path, true)
         DispatchQueue.global().async {
+            // Already up? Skip the attach entirely — hdiutil would just
+            // report "already attached" and we'd waste a second cycle.
+            if Self.imageIsMounted(at: e.url.path) {
+                DispatchQueue.main.async {
+                    self.setBusy(e.url.path, false)
+                    self.refresh()
+                }
+                return
+            }
             var st = Shell.run("/usr/sbin/diskutil", ["image", "attach", e.url.path])
             if st != 0 && !Self.imageIsMounted(at: e.url.path) {
                 st = Shell.run("/usr/bin/hdiutil", ["attach", e.url.path])
@@ -419,23 +428,16 @@ final class Store: ObservableObject {
         return text.contains(" on \(path) ") || text.contains(" on \(path)\n")
     }
 
-    /// Detach a mounted volume. hdiutil is used for the detach (diskutil has
-    /// no image detach subcommand). Detaching the mount point only unmounts
-    /// the volume and leaves the image attached, which blocks the next
-    /// attach, so the whole image device is detached instead.
+    /// Detach a mounted volume. Uses detachAndVerify so the kernel has time
+    /// to tear down the mount point and the mount table confirms the volume
+    /// is actually gone before we return.
     func eject(_ e: ImageEntry) {
         setBusy(e.url.path, true)
         DispatchQueue.global().async {
-            var st: Int32 = -1
-            if let mp = e.mountPoint, let whole = Self.imageDevice(for: e) {
-                st = Shell.run("/usr/bin/hdiutil", ["detach", whole])
-                if st != 0 {
-                    st = Shell.run("/usr/bin/hdiutil", ["detach", mp])
-                }
-            }
-            let stillMounted = Self.isMounted(e.mountPoint ?? "")
+            let ok = Self.detachAndVerify(e)
+            let stillMounted = e.mountPoint.map { Self.isMounted($0) } ?? false
             DispatchQueue.main.async {
-                if st != 0 && stillMounted {
+                if !ok && stillMounted {
                     self.lastError = "could not eject \(e.name) - volume busy"
                 }
                 self.setBusy(e.url.path, false)
@@ -613,12 +615,15 @@ final class Store: ObservableObject {
             }
             do {
                 try FileManager.default.moveItem(at: e.url, to: dest)
+                var reattachErr: Int32 = 0
+                if mp != nil {
+                    // No -mountpoint: macOS names the mount after the APFS volume, and a
+                    // failed attach with -mountpoint leaves an undeletable folder in /Volumes.
+                    reattachErr = Shell.run("/usr/bin/hdiutil", ["attach", dest.path])
+                }
                 DispatchQueue.main.async {
-                    if let m = mp {
-                        // No -mountpoint: macOS names the mount after the APFS volume, and a
-                        // failed attach with -mountpoint leaves an undeletable folder in /Volumes.
-                        _ = m
-                        _ = Shell.run("/usr/bin/hdiutil", ["attach", dest.path])
+                    if reattachErr != 0 {
+                        self.lastError = "moved but could not remount \(e.name)"
                     }
                     self.setBusy(e.url.path, false)
                     self.refresh()
