@@ -111,14 +111,18 @@ def detach_image(bundle):
 
     A half-attached image makes the next attach fail with "no mountable
     file systems", because hdiutil refuses to attach a bundle twice.
+    hdiutil exit codes are unreliable, so we verify via hdiutil info that
+    the device is actually gone before returning True.
     """
     devices = image_devices(bundle)
     whole = devices[0] if devices else None
     if not whole:
         return False
-    result = subprocess.run(["/usr/bin/hdiutil", "detach", whole],
-                            capture_output=True, timeout=300)
-    return result.returncode == 0
+    subprocess.run(["/usr/bin/hdiutil", "detach", whole],
+                   capture_output=True, timeout=300)
+    # Verify the device is actually detached.
+    remaining = image_devices(bundle)
+    return len(remaining) == 0
 
 
 def attach(bundle, mount=""):
@@ -247,6 +251,9 @@ def wait_for_drives(drives, timeout=120):
                         log("mounting drive %s (%s)" % (name, part.get("DeviceIdentifier")))
                         subprocess.run(["/usr/sbin/diskutil", "mount", part["DeviceIdentifier"]],
                                        capture_output=True, timeout=60)
+                        # Verify the mount actually took before moving on.
+                        time.sleep(1)
+                        pending = [d for d in pending if os.path.ismount(d)]
         except Exception as exc:
             log("drive check failed: %s" % exc)
         time.sleep(5)

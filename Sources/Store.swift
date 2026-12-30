@@ -368,6 +368,36 @@ final class Store: ObservableObject {
         _ = Shell.run("/bin/launchctl", ["bootstrap", "gui/\(getuid())", Self.agentURL.path])
     }
 
+    /// Ensure the drive holding `path` is mounted before we try to touch a
+    /// file on it. Returns true when the path is accessible (already mounted
+    /// or successfully mounted).
+    private static func ensureDriveMounted(for path: String) -> Bool {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: path) { return true }
+        // Path looks like /Volumes/<DriveName>/.../bundle.sparsebundle
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count >= 2, parts[0] == "Volumes" else { return false }
+        let volumeRoot = "/Volumes/" + parts[1]
+        if fm.fileExists(atPath: volumeRoot) { return true }
+        let (st, data) = Shell.capture("/usr/sbin/diskutil", ["list", "-plist"])
+        guard st == 0,
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              let disks = plist["AllDisksAndPartitions"] as? [[String: Any]] else { return false }
+        for disk in disks {
+            for part in disk["Partitions"] as? [[String: Any]] ?? [] {
+                if let name = part["VolumeName"] as? String, name == String(parts[1]),
+                   part["MountPoint"] == nil,
+                   let id = part["DeviceIdentifier"] as? String {
+                    _ = Shell.run("/usr/sbin/diskutil", ["mount", id])
+                    break
+                }
+            }
+        }
+        // Give the kernel a moment to attach the drive.
+        Thread.sleep(forTimeInterval: 1.0)
+        return fm.fileExists(atPath: path)
+    }
+
     /// Mount a bundle. The mount point is left to macOS, which names it after
     /// the APFS volume inside the bundle. Exit codes are unreliable either
     /// way, so hdiutil info -plist decides whether the specific image came up,
@@ -381,6 +411,16 @@ final class Store: ObservableObject {
             // report "already attached" and we'd waste a second cycle.
             if Self.imageIsMounted(at: e.url.path) {
                 DispatchQueue.main.async {
+                    self.setBusy(e.url.path, false)
+                    self.refresh()
+                }
+                return
+            }
+            // The bundle lives on an external drive that may be plugged in
+            // but not yet mounted. Mount the drive first so the path exists.
+            guard Self.ensureDriveMounted(for: e.url.path) else {
+                DispatchQueue.main.async {
+                    self.lastError = "drive not available for \(e.name)"
                     self.setBusy(e.url.path, false)
                     self.refresh()
                 }
