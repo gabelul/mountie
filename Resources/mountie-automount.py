@@ -88,21 +88,26 @@ def mounted_volumes(table):
 
 
 def image_devices(bundle):
-    """Device nodes of the image attached from this bundle path."""
+    """Device nodes of the image attached from this bundle path.
+
+    Returns None if inspection failed, [] if the image is not found,
+    or a list of (device, mount_point) tuples if found.
+    """
     try:
         info = subprocess.run(["/usr/bin/hdiutil", "info", "-plist"],
                               capture_output=True, timeout=60)
         images = plistlib.loads(info.stdout).get("images", [])
     except Exception:
-        return []
+        return None
     devices = []
     for image in images:
         if image.get("image-path") != bundle and image.get("image-alias") != bundle:
             continue
         for entity in image.get("system-entities") or []:
             dev = entity.get("dev-entry")
+            mp = entity.get("mount-point")
             if dev:
-                devices.append(dev)
+                devices.append((dev, mp))
     return devices
 
 
@@ -111,18 +116,38 @@ def detach_image(bundle):
 
     A half-attached image makes the next attach fail with "no mountable
     file systems", because hdiutil refuses to attach a bundle twice.
+    Never detaches a volume that has a mounted filesystem — that would
+    pull the data out from under an application using it.
+
     hdiutil exit codes are unreliable, so we verify via hdiutil info that
     the device is actually gone before returning True.
+
+    Returns True on verified detachment, False if still attached or
+    volume is mounted, None if the state could not be determined.
     """
     devices = image_devices(bundle)
-    whole = devices[0] if devices else None
-    if not whole:
-        return False
-    subprocess.run(["/usr/bin/hdiutil", "detach", whole],
-                   capture_output=True, timeout=300)
-    # Verify the device is actually detached.
+    if devices is None:
+        return None  # inspection failed, can't tell
+    if not devices:
+        return True  # verified not attached
+    whole = devices[0][0]  # (dev, mount_point) — take the device
+    # Reject detach if any entity has a mounted filesystem.
+    for dev, mp in devices:
+        if mp:
+            log("refusing to detach %s: volume mounted at %s" % (bundle, mp))
+            return False
+    try:
+        subprocess.run(["/usr/bin/hdiutil", "detach", whole],
+                       capture_output=True, timeout=300)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        log("detach failed: %s" % exc)
+        return None
     remaining = image_devices(bundle)
-    return len(remaining) == 0
+    if remaining is None:
+        return None  # can't verify post-detach state
+    if remaining:
+        return False  # still attached
+    return True  # verified detached
 
 
 def attach(bundle, mount=""):
@@ -188,21 +213,16 @@ def attach(bundle, mount=""):
         if up(table) or image_attached():
             return True, "attached"
 
-        # The volume name inside the bundle does not have to match the file
-        # name (keycrew-dev.sparsebundle mounts as KeyCrewDev), so a new
-        # mount point is the reliable signal that the attach worked.
-        fresh = [p for p in mounted_volumes(table) if p not in before]
-        if fresh:
-            # Only accept a fresh mount if it matches one of our candidates.
-            if any(p in candidates for p in fresh):
-                return True, "attached"
-
+        # hdiutil exit codes and stderr messages are unreliable. Only
+        # a verified mount point or hdiutil info confirms success.
         if "already attached" in low or "in use" in low:
-            # The image is up but its volume is not mounted yet.
-            return True, "already attached"
-
-        if result.returncode == 0:
-            return True, "attached"
+            # The image is up but its volume may not be mounted yet.
+            # Re-check rather than trusting the message.
+            table = mount_table()
+            if up(table) or image_attached():
+                return True, "attached"
+            # Attached but unmounted — not a usable state yet.
+            return False, text
 
         if "resource temporarily unavailable" in low or "no mountable file systems" in low \
                 or "no child processes" in low:
@@ -212,9 +232,11 @@ def attach(bundle, mount=""):
             # from under it. Try detaching any half-attached image instead.
             if any(is_mounted(table, c) for c in candidates):
                 return False, text
-            if detach_image(bundle):
+            detached = detach_image(bundle)
+            if detached is True:
                 continue
-            continue
+            # False (still attached) or None (unknown) — fail closed.
+            return False, text
         return False, text
     return False, detail
 
@@ -253,11 +275,20 @@ def wait_for_drives(drives, timeout=120):
                                        capture_output=True, timeout=60)
                         # Verify the mount actually took before moving on.
                         time.sleep(1)
-                        pending = [d for d in pending if os.path.ismount(d)]
+                        pending = [d for d in pending if not os.path.ismount(d)]
         except Exception as exc:
             log("drive check failed: %s" % exc)
         time.sleep(5)
     return [d for d in drives if os.path.ismount(d)]
+
+
+def bundle_drive_available(bundle, available_drives):
+    """True if the bundle's parent drive is mounted, or if it's local."""
+    parts = bundle.split("/")
+    if len(parts) > 3 and parts[1] == "Volumes":
+        root = "/Volumes/" + parts[2]
+        return root in available_drives
+    return True
 
 
 def main():
@@ -280,11 +311,16 @@ def main():
 
     drives = drives_for(registry)
     up = wait_for_drives(drives)
-    for gone in [d for d in drives if d not in up]:
+    available_drives = set(up)
+    for gone in [d for d in drives if d not in available_drives]:
         log("drive not available, skipping its bundles: %s" % gone)
 
+    # Only attempt bundles on drives that are actually mounted.
+    active_registry = [(b, m) for b, m in registry
+                       if bundle_drive_available(b, available_drives)]
+
     table = mount_table()
-    for bundle, mount in registry:
+    for bundle, mount in active_registry:
         if not os.path.isdir(bundle):
             log("skip (missing): %s" % bundle)
             continue

@@ -2,6 +2,12 @@
 
 import SwiftUI
 import AppKit
+import Darwin
+
+enum StoreError: Error {
+    case busy
+    case unknownState
+}
 
 final class Store: ObservableObject {
     static let shared = Store()
@@ -20,6 +26,31 @@ final class Store: ObservableObject {
 
     /// Bundle paths registered for automatic mounting at login.
     @Published var autoMounted: Set<String> = []
+
+    /// Shared advisory lock with the Python LaunchAgent so Swift and the
+    /// agent never detach/modify the same bundle simultaneously.
+    private static let lockURL = URL(fileURLWithPath:
+        NSHomeDirectory() + "/Library/Caches/Mountie/automount.lock")
+
+    /// Acquire the same exclusive lock the Python LaunchAgent uses.
+    /// Returns the file descriptor, or nil if another process holds it.
+    /// The caller must call `releaseLock(_:)` when done.
+    private func acquireLock() -> Int32? {
+        let dir = Self.lockURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fd = open(Self.lockURL.path, O_RDWR | O_CREAT, 0o644)
+        guard fd >= 0 else { return nil }
+        let result = flock(fd, Int32(LOCK_EX | LOCK_NB))
+        if result != 0 {
+            close(fd)
+            return nil
+        }
+        return fd
+    }
+
+    private func releaseLock(_ fd: Int32) {
+        close(fd)
+    }
 
     var hasFolders: Bool { !folders.isEmpty }
     /// New volumes are created here.
@@ -60,6 +91,12 @@ final class Store: ObservableObject {
     private init() {
         Self.migrateLegacy()
         autoMounted = Set(loadAutoMount().keys)
+
+        // Always refresh the installed Python agent script so existing
+        // installations pick up updates (including security fixes), even
+        // when the LaunchAgent plist is already present.
+        _ = refreshInstalledScript()
+
         if !autoMounted.isEmpty && !FileManager.default.fileExists(atPath: Self.agentURL.path) { installAgent() }
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
@@ -334,13 +371,39 @@ final class Store: ObservableObject {
     /// Install (or refresh) the LaunchAgent that runs the mount script.
     /// The script ships as a bundle resource and is copied into place, so the
     /// agent always runs the version that matches this build.
-    private func installAgent() {
-        if let scriptSource = Bundle.main.url(forResource: "mountie-automount", withExtension: "py") {
-            try? FileManager.default.removeItem(at: Self.scriptURL)
-            try? FileManager.default.copyItem(at: scriptSource, to: Self.scriptURL)
+    /// Refresh the installed Python agent script from the bundled copy.
+    /// Copies atomically when contents differ, and sets executable permissions.
+    /// Returns true if the script is up to date (or was successfully updated).
+    private func refreshInstalledScript() -> Bool {
+        guard let scriptSource = Bundle.main.url(forResource: "mountie-automount", withExtension: "py"),
+              let bundled = try? String(contentsOf: scriptSource, encoding: .utf8) else {
+            lastError = "could not read bundled automount script"
+            return false
         }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o755],
-                                               ofItemAtPath: Self.scriptURL.path)
+
+        let installed = try? String(contentsOf: Self.scriptURL, encoding: .utf8)
+        if installed == bundled {
+            return true // already up to date
+        }
+
+        // Copy atomically: write to temp, then replace.
+        let dir = Self.scriptURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tempURL = dir.appendingPathComponent(".mountie-automount.tmp")
+        do {
+            try bundled.write(to: tempURL, atomically: true, encoding: .utf8)
+            try FileManager.default.moveItem(at: tempURL, to: Self.scriptURL)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                                  ofItemAtPath: Self.scriptURL.path)
+            return true
+        } catch {
+            lastError = "could not update automount script: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func installAgent() {
+        _ = refreshInstalledScript()
 
         let plist = """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -368,34 +431,57 @@ final class Store: ObservableObject {
         _ = Shell.run("/bin/launchctl", ["bootstrap", "gui/\(getuid())", Self.agentURL.path])
     }
 
-    /// Ensure the drive holding `path` is mounted before we try to touch a
-    /// file on it. Returns true when the path is accessible (already mounted
-    /// or successfully mounted).
+    /// Ensure the drive holding `path` is mounted and the bundle is accessible.
+    /// Returns true when the bundle directory and its Info.plist exist.
+    /// Verifies the parent volume is actually mounted (not merely present as
+    /// a directory) before considering the drive available.
     private static func ensureDriveMounted(for path: String) -> Bool {
         let fm = FileManager.default
-        if fm.fileExists(atPath: path) { return true }
+        let infoPlist = path + "/Info.plist"
+        // Bundle already accessible?
+        if fm.fileExists(atPath: infoPlist) { return true }
+
         // Path looks like /Volumes/<DriveName>/.../bundle.sparsebundle
         let parts = path.split(separator: "/", omittingEmptySubsequences: true)
         guard parts.count >= 2, parts[0] == "Volumes" else { return false }
-        let volumeRoot = "/Volumes/" + parts[1]
-        if fm.fileExists(atPath: volumeRoot) { return true }
+        let volumeName = String(parts[1])
+        let volumeRoot = "/Volumes/" + volumeName
+
+        // Is the volume already actually mounted?
+        if isMounted(volumeRoot) {
+            // Volume is mounted but bundle may be missing.
+            return fm.fileExists(atPath: infoPlist)
+        }
+
+        // Not mounted — find the partition by VolumeName and mount it.
         let (st, data) = Shell.capture("/usr/sbin/diskutil", ["list", "-plist"])
         guard st == 0,
               let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
               let disks = plist["AllDisksAndPartitions"] as? [[String: Any]] else { return false }
+
+        var didMount = false
         for disk in disks {
             for part in disk["Partitions"] as? [[String: Any]] ?? [] {
-                if let name = part["VolumeName"] as? String, name == String(parts[1]),
+                if let name = part["VolumeName"] as? String, name == volumeName,
                    part["MountPoint"] == nil,
                    let id = part["DeviceIdentifier"] as? String {
-                    _ = Shell.run("/usr/sbin/diskutil", ["mount", id])
+                    let mountSt = Shell.run("/usr/sbin/diskutil", ["mount", id])
+                    didMount = (mountSt == 0)
                     break
                 }
             }
+            if didMount { break }
         }
-        // Give the kernel a moment to attach the drive.
-        Thread.sleep(forTimeInterval: 1.0)
-        return fm.fileExists(atPath: path)
+        guard didMount else { return false }
+
+        // Bounded polling: wait up to ~5 seconds for the bundle to appear.
+        for _ in 0..<50 {
+            Thread.sleep(forTimeInterval: 0.1)
+            if fm.fileExists(atPath: infoPlist) {
+                return true
+            }
+        }
+        return false
     }
 
     /// Mount a bundle. The mount point is left to macOS, which names it after
@@ -432,7 +518,7 @@ final class Store: ObservableObject {
             }
             let mounted = Self.imageIsMounted(at: e.url.path)
             DispatchQueue.main.async {
-                if st != 0 && !mounted {
+                if !mounted {
                     self.lastError = "could not mount \(e.name)"
                 }
                 self.setBusy(e.url.path, false)
@@ -468,59 +554,111 @@ final class Store: ObservableObject {
         return text.contains(" on \(path) ") || text.contains(" on \(path)\n")
     }
 
-    /// Detach a mounted volume. Uses detachAndVerify so the kernel has time
-    /// to tear down the mount point and the mount table confirms the volume
-    /// is actually gone before we return.
+    /// Fresh state of a sparsebundle's backing image, resolved against a current
+    /// `hdiutil info -plist` snapshot. Fails closed: any inspection failure is
+    /// `.unknown`, never `.detached`.
+    enum ImageState {
+        case detached
+        case attached(device: String, mountPoints: [String])
+        case unknown
+    }
+
+    /// Resolve the backing image of the bundle at `path` using a fresh
+    /// `hdiutil info -plist` snapshot. Matches by recorded image-path/image-alias
+    /// and by live path (hdid-pid -> lsof) so moved bundles are still found.
+    private static func imageState(for path: String, folders: [String]) -> ImageState {
+        let (st, data) = Shell.capture("/usr/bin/hdiutil", ["info", "-plist"])
+        guard st == 0,
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              let images = plist["images"] as? [[String: Any]] else {
+            return .unknown
+        }
+
+        for img in images {
+            let ip = img["image-path"] as? String ?? ""
+            let alias = img["image-alias"] as? String ?? ""
+            let matchesRecordedPath = (ip == path || alias == path)
+
+            let matchesLivePath: Bool
+            if matchesRecordedPath {
+                matchesLivePath = true
+            } else if let pid = (img["hdid-pid"] as? NSNumber)?.intValue, pid > 0,
+                      let live = liveImagePath(pid: pid, folders: folders) {
+                matchesLivePath = (live == path)
+            } else {
+                matchesLivePath = false
+            }
+
+            guard matchesRecordedPath || matchesLivePath else { continue }
+
+            let ents = img["system-entities"] as? [[String: Any]] ?? []
+            let mountPoints = ents.compactMap { $0["mount-point"] as? String }
+            let wholeDevice = ents.first.flatMap { $0["dev-entry"] as? String }
+
+            if mountPoints.isEmpty {
+                // Image is attached but no volume is mounted (half-attached).
+                // This is NOT detached — the backing image is still held.
+                guard let device = wholeDevice else { return .unknown }
+                return .attached(device: device, mountPoints: [])
+            }
+            guard let device = wholeDevice else { return .unknown }
+            return .attached(device: device, mountPoints: mountPoints)
+        }
+
+        // Image not found in hdiutil info at all — not attached.
+        return .detached
+    }
+
+    /// Detach the backing image of `e` and verify it is actually detached.
+    /// Uses normal detach (no `-force`): a busy volume means an application
+    /// may be writing to it, and we must not pull the filesystem out from
+    /// under it. Returns false if state cannot be determined or detachment
+    /// cannot be verified — callers must not proceed.
+    private static func detachAndVerify(_ e: ImageEntry, folders: [String]) -> Bool {
+        // Fresh state check, not trusting a potentially stale mountPoint field.
+        let state = imageState(for: e.url.path, folders: folders)
+
+        switch state {
+        case .detached:
+            return true
+        case .unknown:
+            return false
+        case .attached(let device, _):
+            // Try normal detach first. -force can pull a live filesystem out
+            // from under running applications.
+            let st = Shell.run("/usr/bin/hdiutil", ["detach", device])
+            guard st == 0 else { return false }
+
+            // Poll until the specific image is confirmed detached.
+            for _ in 0..<25 {
+                let newState = imageState(for: e.url.path, folders: folders)
+                if case .detached = newState { return true }
+                if case .unknown = newState { return false }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+
+            // Final confirmation.
+            if case .detached = imageState(for: e.url.path, folders: folders) {
+                return true
+            }
+            return false
+        }
+    }
+
+    /// Detach a mounted volume. Fails closed: if detachment cannot be
+    /// verified, the volume stays mounted and the caller is told why.
     func eject(_ e: ImageEntry) {
         setBusy(e.url.path, true)
         DispatchQueue.global().async {
-            let ok = Self.detachAndVerify(e)
-            let stillMounted = e.mountPoint.map { Self.isMounted($0) } ?? false
+            let ok = Self.detachAndVerify(e, folders: self.folders)
             DispatchQueue.main.async {
-                if !ok && stillMounted {
+                if !ok {
                     self.lastError = "could not eject \(e.name) - volume busy"
                 }
                 self.setBusy(e.url.path, false)
                 self.refresh()
             }
         }
-    }
-
-    /// Whole disk device of the image backing a mounted bundle.
-    private static func imageDevice(for e: ImageEntry) -> String? {
-        let (st, data) = Shell.capture("/usr/bin/hdiutil", ["info", "-plist"])
-        guard st == 0,
-              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
-              let images = plist["images"] as? [[String: Any]] else { return nil }
-        for img in images {
-            let ents = img["system-entities"] as? [[String: Any]] ?? []
-            let mp = ents.compactMap { $0["mount-point"] as? String }.first
-            guard mp == e.mountPoint else { continue }
-            // The first entity is the whole disk of the image.
-            guard let first = ents.first,
-                  let dev = first["dev-entry"] as? String else { continue }
-            return dev
-        }
-        return nil
-    }
-
-    /// Detach a mounted bundle and verify the volume is actually gone.
-    /// Returns true only when detachment is confirmed via the mount table.
-    /// Callers must not modify a backing bundle while it is still mounted.
-    private static func detachAndVerify(_ e: ImageEntry) -> Bool {
-        guard let mp = e.mountPoint else { return true } // nothing mounted, nothing to detach
-        let st = Shell.run("/usr/bin/hdiutil", ["detach", mp, "-force"])
-
-        // Give the kernel a moment to tear down the mount point.
-        if st == 0 {
-            for _ in 0..<10 {
-                if !Self.isMounted(mp) { return true }
-                Thread.sleep(forTimeInterval: 0.2)
-            }
-        }
-
-        // Final check: is the volume truly gone?
-        return !Self.isMounted(mp)
     }
 
     func create(name: String, gb: Int) {
@@ -548,14 +686,33 @@ final class Store: ObservableObject {
     /// Grow or shrink the size limit. Ejects first if mounted, remounts after.
     /// Growing is instant (only Info.plist changes); shrinking needs free space inside.
     /// Aborts if the volume cannot be verified detached — never resize a mounted image.
+    /// Holds the same advisory lock as the Python LaunchAgent so the two
+    /// processes never detach/modify the same bundle simultaneously.
     func resize(_ e: ImageEntry, toGB: Int) {
         setBusy(e.url.path, true)
         self.pendingResize = nil
         DispatchQueue.global().async {
+            guard let lockFD = self.acquireLock() else {
+                DispatchQueue.main.async {
+                    self.lastError = "another operation is in progress for \(e.name)"
+                    self.setBusy(e.url.path, false)
+                    self.refresh()
+                }
+                return
+            }
+            defer { self.releaseLock(lockFD) }
+
+            // Fresh state check: a volume may have been mounted elsewhere
+            // since this entry was scanned. Never trust a cached mountPoint.
+            // Fail closed on unknown state — never modify without knowing.
+            let resizeState = Self.imageState(for: e.url.path, folders: self.folders)
             var wasMounted = false
-            if e.mountPoint != nil {
+            switch resizeState {
+            case .detached:
+                wasMounted = false
+            case .attached:
                 wasMounted = true
-                guard Self.detachAndVerify(e) else {
+                guard Self.detachAndVerify(e, folders: self.folders) else {
                     DispatchQueue.main.async {
                         self.lastError = "could not eject \(e.name) - volume busy, resize aborted"
                         self.setBusy(e.url.path, false)
@@ -563,15 +720,27 @@ final class Store: ObservableObject {
                     }
                     return
                 }
+            case .unknown:
+                DispatchQueue.main.async {
+                    self.lastError = "could not inspect \(e.name) - resize aborted"
+                    self.setBusy(e.url.path, false)
+                    self.refresh()
+                }
+                return
             }
             let st = Shell.run("/usr/bin/hdiutil", ["resize", "-size", "\(toGB)g", e.url.path])
             var reattachErr: Int32 = 0
-            if wasMounted {
+            if st != 0 && wasMounted {
+                // Restore the original mount state on resize failure.
+                reattachErr = Shell.run("/usr/bin/hdiutil", ["attach", e.url.path])
+            } else if wasMounted {
                 reattachErr = Shell.run("/usr/bin/hdiutil", ["attach", e.url.path])
             }
             DispatchQueue.main.async {
-                if st != 0 { self.lastError = "resize exited \(st) for \(e.name) (too small to shrink?)" }
-                else if reattachErr != 0 { self.lastError = "resized but could not remount \(e.name)" }
+                var msgs: [String] = []
+                if st != 0 { msgs.append("resize exited \(st) for \(e.name) (too small to shrink?)") }
+                if reattachErr != 0 { msgs.append("could not remount \(e.name)") }
+                self.lastError = msgs.joined(separator: "; ")
                 self.setBusy(e.url.path, false)
                 self.refresh()
             }
@@ -580,12 +749,31 @@ final class Store: ObservableObject {
 
     /// Eject if mounted, then move the sparsebundle to Trash (recoverable).
     /// Aborts if the volume cannot be verified detached — never trash a mounted image.
+    /// Holds the same advisory lock as the Python LaunchAgent.
     func delete(_ e: ImageEntry) {
         setBusy(e.url.path, true)
         self.pendingDelete = nil
         DispatchQueue.global().async {
-            if e.mountPoint != nil {
-                guard Self.detachAndVerify(e) else {
+            guard let lockFD = self.acquireLock() else {
+                DispatchQueue.main.async {
+                    self.lastError = "another operation is in progress for \(e.name)"
+                    self.setBusy(e.url.path, false)
+                    self.refresh()
+                }
+                return
+            }
+            defer { self.releaseLock(lockFD) }
+
+            // Fresh state check before trash — never delete a mounted image.
+            // Fail closed on unknown state.
+            let deleteState = Self.imageState(for: e.url.path, folders: self.folders)
+            var wasDetached = false
+            switch deleteState {
+            case .detached:
+                wasDetached = false
+            case .attached:
+                wasDetached = true
+                guard Self.detachAndVerify(e, folders: self.folders) else {
                     DispatchQueue.main.async {
                         self.lastError = "could not eject \(e.name) - volume busy, delete aborted"
                         self.setBusy(e.url.path, false)
@@ -593,16 +781,35 @@ final class Store: ObservableObject {
                     }
                     return
                 }
+            case .unknown:
+                DispatchQueue.main.async {
+                    self.lastError = "could not inspect \(e.name) - delete aborted"
+                    self.setBusy(e.url.path, false)
+                    self.refresh()
+                }
+                return
             }
             do {
                 try FileManager.default.trashItem(at: e.url, resultingItemURL: nil)
+                // Remove the auto-mount pin for the deleted bundle.
+                self.unregisterAutoMount(for: e.url.path)
                 DispatchQueue.main.async {
                     self.setBusy(e.url.path, false)
                     self.refresh()
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self.lastError = "delete failed: \(error.localizedDescription)"
+                    // Attempt to restore the original mount state if we detached.
+                    if wasDetached {
+                        let restoreErr = Shell.run("/usr/bin/hdiutil", ["attach", e.url.path])
+                        if restoreErr != 0 {
+                            self.lastError = "delete failed: \(error.localizedDescription); restore also failed"
+                        } else {
+                            self.lastError = "delete failed: \(error.localizedDescription); volume restored"
+                        }
+                    } else {
+                        self.lastError = "delete failed: \(error.localizedDescription)"
+                    }
                     self.setBusy(e.url.path, false)
                     self.refresh()
                 }
@@ -613,6 +820,7 @@ final class Store: ObservableObject {
     /// Move a bundle into SparseVolumes inside the first configured folder.
     /// Renames within the same filesystem; a mounted volume is detached and
     /// re-attached at the same mountpoint so hdiutil tracks the new path.
+    /// Holds the same advisory lock as the Python LaunchAgent.
     func moveToFolder(_ e: ImageEntry) {
         let fm = FileManager.default
         guard let primary = primary else { return }
@@ -632,19 +840,20 @@ final class Store: ObservableObject {
         }
         setBusy(e.url.path, true)
         DispatchQueue.global().async {
-            var mp = e.mountPoint
-            if mp == nil {
-                // Mounted but detected by stale path: find it via hdiutil.
-                mp = Self.mountPointForImage(e.url.path, folders: folders)
+            guard let lockFD = self.acquireLock() else {
+                DispatchQueue.main.async {
+                    self.lastError = "another operation is in progress for \(e.name)"
+                    self.setBusy(e.url.path, false)
+                    self.refresh()
+                }
+                return
             }
-            if let m = mp {
-                // Temporarily swap mountPoint so detachAndVerify checks the right path.
-                let detached = Self.detachAndVerify(ImageEntry(
-                    url: e.url, name: e.name, limitBytes: e.limitBytes,
-                    backingStoreBytes: e.backingStoreBytes,
-                    filesystemUsedBytes: e.filesystemUsedBytes, mountPoint: m
-                ))
-                guard detached else {
+            defer { self.releaseLock(lockFD) }
+
+            // Fresh state check: never trust a cached mountPoint before moving.
+            let moveState = Self.imageState(for: e.url.path, folders: folders)
+            if case .attached = moveState {
+                guard Self.detachAndVerify(e, folders: folders) else {
                     DispatchQueue.main.async {
                         self.lastError = "could not eject \(e.name) - volume busy, move aborted"
                         self.setBusy(e.url.path, false)
@@ -652,11 +861,25 @@ final class Store: ObservableObject {
                     }
                     return
                 }
+            } else if case .unknown = moveState {
+                DispatchQueue.main.async {
+                    self.lastError = "could not inspect \(e.name) - move aborted"
+                    self.setBusy(e.url.path, false)
+                    self.refresh()
+                }
+                return
+            }
+            let wasDetached: Bool
+            switch moveState {
+            case .attached: wasDetached = true
+            default: wasDetached = false
             }
             do {
                 try FileManager.default.moveItem(at: e.url, to: dest)
+                // Migrate the auto-mount pin to the new path.
+                self.migrateAutoMount(from: e.url.path, to: dest.path)
                 var reattachErr: Int32 = 0
-                if mp != nil {
+                if wasDetached {
                     // No -mountpoint: macOS names the mount after the APFS volume, and a
                     // failed attach with -mountpoint leaves an undeletable folder in /Volumes.
                     reattachErr = Shell.run("/usr/bin/hdiutil", ["attach", dest.path])
@@ -670,11 +893,39 @@ final class Store: ObservableObject {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self.lastError = "move failed: \(error.localizedDescription)"
+                    // Attempt to restore the original mount state if we detached.
+                    if wasDetached {
+                        let restoreErr = Shell.run("/usr/bin/hdiutil", ["attach", e.url.path])
+                        if restoreErr != 0 {
+                            self.lastError = "move failed: \(error.localizedDescription); restore also failed"
+                        } else {
+                            self.lastError = "move failed: \(error.localizedDescription); volume restored"
+                        }
+                    } else {
+                        self.lastError = "move failed: \(error.localizedDescription)"
+                    }
                     self.setBusy(e.url.path, false)
                     self.refresh()
                 }
             }
+        }
+    }
+
+    /// Remove a bundle's auto-mount registry entry after deletion.
+    private func unregisterAutoMount(for path: String) {
+        var reg = loadAutoMount()
+        if reg.removeValue(forKey: path) != nil {
+            saveAutoMount(reg)
+        }
+    }
+
+    /// Migrate a bundle's auto-mount registry entry to a new path after a move.
+    /// Only migrates an existing pin — never creates a new one silently.
+    private func migrateAutoMount(from oldPath: String, to newPath: String) {
+        var reg = loadAutoMount()
+        if let mount = reg.removeValue(forKey: oldPath) {
+            reg[newPath] = mount
+            saveAutoMount(reg)
         }
     }
 
