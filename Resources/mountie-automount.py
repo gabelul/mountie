@@ -87,52 +87,6 @@ def mounted_volumes(table):
     return points
 
 
-def helper_pids_for(bundle):
-    """PIDs of diskimages-helper processes holding this bundle open.
-
-    After a detach the helper lingers for a while and keeps the band files
-    open, which makes the next attach fail with "Resource temporarily
-    unavailable". The helper is found by its open files, since hdiutil info
-    no longer lists the detached image.
-    """
-    try:
-        out = subprocess.run(["/bin/ps", "-axo", "pid=,command="],
-                             capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
-    except Exception:
-        return []
-    candidates = []
-    for line in out.splitlines():
-        line = line.strip()
-        if "diskimages-helper" not in line:
-            continue
-        pid = line.split(None, 1)[0]
-        if pid.isdigit():
-            candidates.append(int(pid))
-    if not candidates:
-        return []
-
-    hits = []
-    for pid in candidates:
-        try:
-            files = subprocess.run(["/usr/sbin/lsof", "-p", str(pid)],
-                                   capture_output=True, timeout=60).stdout.decode("utf-8", "replace")
-        except Exception:
-            continue
-        if bundle in files:
-            hits.append(pid)
-    return hits
-
-
-def kill_helpers(pids):
-    """Stop lingering helpers. SIGTERM is ignored by them, so SIGKILL."""
-    for pid in pids:
-        subprocess.run(["/bin/kill", "-TERM", str(pid)], capture_output=True, timeout=30)
-    time.sleep(1)
-    for pid in pids:
-        subprocess.run(["/bin/kill", "-KILL", str(pid)], capture_output=True, timeout=30)
-    time.sleep(2)
-
-
 def image_devices(bundle):
     """Device nodes of the image attached from this bundle path."""
     try:
@@ -187,12 +141,29 @@ def attach(bundle, mount=""):
     def up(table):
         return any(is_mounted(table, c) for c in candidates)
 
+    def image_attached():
+        """True when hdiutil info lists this specific bundle with a mount point."""
+        try:
+            info = subprocess.run(["/usr/bin/hdiutil", "info", "-plist"],
+                                  capture_output=True, timeout=30)
+            images = plistlib.loads(info.stdout).get("images", [])
+        except Exception:
+            return False
+        for image in images:
+            if image.get("image-path") != bundle and image.get("image-alias") != bundle:
+                continue
+            ents = image.get("system-entities") or []
+            mp = next((e.get("mount-point") for e in ents if e.get("mount-point")), None)
+            if mp:
+                return True
+        return False
+
     detail = ""
     before = mounted_volumes(mount_table())
     for attempt in range(5):
         if attempt:
             time.sleep(4 * attempt)
-            if up(mount_table()):
+            if up(mount_table()) or image_attached():
                 return True, "attached"
         # hdiutil goes through DIHelperProxy and can block for the full two
         # minute timeout when a helper is in a bad state. diskutil talks to
@@ -210,7 +181,7 @@ def attach(bundle, mount=""):
         detail = text
         table = mount_table()
 
-        if up(table):
+        if up(table) or image_attached():
             return True, "attached"
 
         # The volume name inside the bundle does not have to match the file
@@ -218,7 +189,9 @@ def attach(bundle, mount=""):
         # mount point is the reliable signal that the attach worked.
         fresh = [p for p in mounted_volumes(table) if p not in before]
         if fresh:
-            return True, "attached"
+            # Only accept a fresh mount if it matches one of our candidates.
+            if any(p in candidates for p in fresh):
+                return True, "attached"
 
         if "already attached" in low or "in use" in low:
             # The image is up but its volume is not mounted yet.
@@ -229,17 +202,12 @@ def attach(bundle, mount=""):
 
         if "resource temporarily unavailable" in low or "no mountable file systems" in low \
                 or "no child processes" in low:
-            # A stale diskimages-helper still holds the bundle, or the image
-            # is attached with its volume never mounted. Give the helper a
-            # moment to exit; if it lingers, ask it to go away.
-            # Only safe when the volume is not mounted: killing the helper of
-            # a live volume would pull the data out from under it.
+            # A stale diskimages-helper may still hold the bundle, or the image
+            # may be attached with its volume never mounted. Do not auto-kill
+            # helpers: killing the helper of a live volume pulls the data out
+            # from under it. Try detaching any half-attached image instead.
             if any(is_mounted(table, c) for c in candidates):
                 return False, text
-            pids = helper_pids_for(bundle)
-            if pids:
-                kill_helpers(pids)
-                continue
             if detach_image(bundle):
                 continue
             continue

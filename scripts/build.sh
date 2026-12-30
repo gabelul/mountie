@@ -22,7 +22,9 @@ else
 fi
 
 swiftc -O -parse-as-library -framework SwiftUI -framework AppKit \
-  Sources/Mountie.swift -o "${TMPDIR:-/tmp}/mountie-build"
+  -target arm64-apple-macos13.0 \
+  Sources/Shell.swift Sources/Models/ImageEntry.swift Sources/Store.swift Sources/Views/Theme.swift Sources/Views/Components.swift Sources/Views/MainViews.swift \
+  -o "${TMPDIR:-/tmp}/mountie-build"
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mv "${TMPDIR:-/tmp}/mountie-build" "$APP/Contents/MacOS/Mountie"
