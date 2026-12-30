@@ -523,11 +523,13 @@ final class Store: ObservableObject {
                 }
             }
             let st = Shell.run("/usr/bin/hdiutil", ["resize", "-size", "\(toGB)g", e.url.path])
+            var reattachErr: Int32 = 0
             if wasMounted {
-                _ = Shell.run("/usr/bin/hdiutil", ["attach", e.url.path])
+                reattachErr = Shell.run("/usr/bin/hdiutil", ["attach", e.url.path])
             }
             DispatchQueue.main.async {
                 if st != 0 { self.lastError = "resize exited \(st) for \(e.name) (too small to shrink?)" }
+                else if reattachErr != 0 { self.lastError = "resized but could not remount \(e.name)" }
                 self.setBusy(e.url.path, false)
                 self.refresh()
             }

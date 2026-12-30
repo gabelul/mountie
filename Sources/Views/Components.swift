@@ -188,6 +188,7 @@ struct ResizeSheet: View {
     let entry: ImageEntry
     @Environment(\.dismiss) private var dismiss
     @State private var gb: Double
+    @State private var confirmResize = false
 
     /// Shrink floor: current used space + headroom, rounded up to the 8 GB step.
     private var minGB: Int {
@@ -217,8 +218,12 @@ struct ResizeSheet: View {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Resize") {
-                    store.resize(entry, toGB: Int(gb))
-                    dismiss()
+                    if entry.isMounted {
+                        confirmResize = true
+                    } else {
+                        store.resize(entry, toGB: Int(gb))
+                        dismiss()
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(Int(gb) == Int(entry.limitGB ?? 0))
@@ -226,6 +231,15 @@ struct ResizeSheet: View {
         }
         .padding(16)
         .frame(width: 400)
+        .alert("Eject " + entry.name + "?", isPresented: $confirmResize) {
+            Button("Cancel", role: .cancel) { }
+            Button("Resize", role: .destructive) {
+                store.resize(entry, toGB: Int(gb))
+                dismiss()
+            }
+        } message: {
+            Text("Resizing a mounted volume ejects it first, then remounts it when done.")
+        }
     }
 }
 
