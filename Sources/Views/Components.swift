@@ -266,94 +266,224 @@ struct FoldersMenu: View {
 }
 
 /// Settings sheet: launch at login, auto-mount, notifications, folders, log.
+/// Custom toggle matching the app's terracotta/sage aesthetic.
+struct ThemeToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label
+            Spacer()
+            ZStack {
+                Capsule()
+                    .fill(configuration.isOn ? Theme.terracotta : Theme.track)
+                    .frame(width: 44, height: 26)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 20, height: 20)
+                    .shadow(color: Color.black.opacity(0.15), radius: 2, y: 1)
+                    .offset(x: configuration.isOn ? 9 : -9)
+            }
+            .onTapGesture { configuration.isOn.toggle() }
+            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isOn)
+        }
+    }
+}
+
+/// Small card container used in Settings.
+struct SettingsCard<Content: View>: View {
+    let content: Content
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    var body: some View {
+        VStack(spacing: 0) { content }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.line, lineWidth: 1))
+    }
+}
+
 struct SettingsSheet: View {
     @ObservedObject var store = Store.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Settings").font(.headline)
+            // Header
+            HStack {
+                BrandMark(size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Mountie").font(.system(size: 20, weight: .bold, design: .rounded)).foregroundStyle(Theme.ink)
+                    Text("Settings").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                }
+                Spacer()
+            }
+            .padding(.bottom, 4)
 
-            // Launch at login
-            Toggle("Launch Mountie at login", isOn: Binding(
-                get: { store.launchAtLoginEnabled },
-                set: { store.setLaunchAtLogin($0) }
-            ))
-            .toggleStyle(.checkbox)
+            // General section
+            SettingsCard {
+                VStack(spacing: 12) {
+                    SettingRow(
+                        icon: "gear",
+                        iconColor: Theme.terracotta,
+                        title: "Launch at login",
+                        subtitle: "Start Mountie automatically when you log in."
+                    ) {
+                        Toggle("", isOn: Binding(
+                            get: { store.launchAtLoginEnabled },
+                            set: { store.setLaunchAtLogin($0) }
+                        )).toggleStyle(ThemeToggleStyle())
+                    }
 
-            // Auto-mount
-            Toggle("Auto-mount pinned volumes", isOn: Binding(
-                get: { store.autoMountEnabled },
-                set: { store.setAutoMountEnabled($0) }
-            ))
-            .toggleStyle(.checkbox)
-            Text("Installs a background agent that mounts your pinned volumes when their drive connects.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                    Divider().padding(.leading, 44)
 
-            // Notifications
-            Toggle("Notify on failures", isOn: Binding(
-                get: { store.notificationsEnabled },
-                set: { store.notificationsEnabled = $0 }
-            ))
-            .toggleStyle(.checkbox)
-            Text("Shows a notification when a mount, eject, or resize fails.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                    SettingRow(
+                        icon: "externaldrive.badge.timemachine",
+                        iconColor: Theme.sage,
+                        title: "Auto-mount pinned volumes",
+                        subtitle: "Mount pinned bundles when their drive connects via a background agent."
+                    ) {
+                        Toggle("", isOn: Binding(
+                            get: { store.autoMountEnabled },
+                            set: { store.setAutoMountEnabled($0) }
+                        )).toggleStyle(ThemeToggleStyle())
+                    }
 
-            Divider()
+                    Divider().padding(.leading, 44)
 
-            // Scan folders
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Scan folders").font(.subheadline).fontWeight(.medium)
-                if store.folders.isEmpty {
-                    Text("No folders configured.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(store.folders, id: \.self) { folder in
-                        HStack {
-                            Text(URL(fileURLWithPath: folder).lastPathComponent)
-                                .font(.system(size: 12))
-                            Spacer()
-                            Text(folder)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Button {
-                                store.removeFolder(folder)
-                            } label: {
-                                Image(systemName: "minus.circle.fill")
-                                    .foregroundStyle(.secondary)
+                    SettingRow(
+                        icon: "bell",
+                        iconColor: Theme.terracotta,
+                        title: "Notify on failures",
+                        subtitle: "Show a notification when a mount, eject, or resize fails."
+                    ) {
+                        Toggle("", isOn: Binding(
+                            get: { store.notificationsEnabled },
+                            set: { store.notificationsEnabled = $0 }
+                        )).toggleStyle(ThemeToggleStyle())
+                    }
+                }
+            }
+
+            // Folders section
+            SettingsCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Image(systemName: "folder").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.terracotta)
+                        Text("Scan folders").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink)
+                        Spacer()
+                        Button("Add…") { store.chooseFolder() }.font(.system(size: 12)).foregroundStyle(Theme.terracotta)
+                    }
+
+                    if store.folders.isEmpty {
+                        Text("No folders configured. Click Add… to pick one.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.muted)
+                            .padding(.vertical, 4)
+                    } else {
+                        ForEach(store.folders, id: \.self) { folder in
+                            HStack(spacing: 10) {
+                                Image(systemName: "folder.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.muted)
+                                    .frame(width: 24)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(URL(fileURLWithPath: folder).lastPathComponent)
+                                        .font(.system(size: 13)).foregroundStyle(Theme.ink)
+                                    Text(folder)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Theme.muted)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                Spacer()
+                                Button { store.removeFolder(folder) } label: {
+                                    Image(systemName: "minus.circle.fill")
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(Theme.muted)
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
+                            .padding(.vertical, 6)
+                            .padding(.leading, 4)
+                            if folder != store.folders.last {
+                                Divider().padding(.leading, 44)
+                            }
                         }
                     }
                 }
-                Button("Add folder…") { store.chooseFolder() }
-                    .font(.system(size: 12))
             }
 
-            Divider()
+            // About / Log section
+            SettingsCard {
+                HStack {
+                    SettingRow(
+                        icon: "doc.text",
+                        iconColor: Theme.muted,
+                        title: "Open agent log",
+                        subtitle: "View the auto-mount agent log in Console."
+                    ) {
+                        Button("Open") { store.openAgentLog() }
+                            .buttonStyle(PillButtonStyle(filled: false, compact: true, width: 80))
+                    }
 
-            // Log and version
-            HStack {
-                Button("Open agent log") { store.openAgentLog() }
-                    .font(.system(size: 12))
-                Spacer()
-                Text("Mountie \(store.appVersion)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    Spacer()
+
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("Mountie \(store.appVersion)")
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .foregroundStyle(Theme.ink)
+                        Text("Built by Gabi @ Booplex")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
             }
 
-            HStack {
-                Spacer()
+            // Done button
+            HStack { Spacer() }
+            .overlay(alignment: .bottomTrailing) {
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
+                    .buttonStyle(PillButtonStyle(filled: true))
+                    .padding(.top, 8)
             }
         }
         .padding(20)
-        .frame(width: 420)
+        .frame(width: 460)
+        .background(Theme.paper)
+    }
+}
+
+/// Helper row: icon + title/subtitle on left, control on right.
+struct SettingRow<Control: View>: View {
+    let icon: String
+    let iconColor: Color
+    let title: String
+    let subtitle: String
+    let control: Control
+
+    init(icon: String, iconColor: Color, title: String, subtitle: String, @ViewBuilder control: () -> Control) {
+        self.icon = icon
+        self.iconColor = iconColor
+        self.title = title
+        self.subtitle = subtitle
+        self.control = control()
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(iconColor.opacity(0.15))
+                    .frame(width: 30, height: 30)
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(iconColor)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .medium, design: .rounded)).foregroundStyle(Theme.ink)
+                Text(subtitle).font(.system(size: 11)).foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            control
+        }
     }
 }
