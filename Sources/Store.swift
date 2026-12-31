@@ -3,6 +3,9 @@
 import SwiftUI
 import AppKit
 import Darwin
+import UserNotifications
+import ServiceManagement
+import CoreServices
 
 enum StoreError: Error {
     case busy
@@ -66,11 +69,13 @@ final class Store: ObservableObject {
         guard !folders.contains(path) else { return }
         folders.append(path)
         saveFolders()
+        startFSEvents()
     }
 
     func removeFolder(_ path: String) {
         folders.removeAll { $0 == path }
         saveFolders()
+        startFSEvents()
     }
 
     /// Ask the user for a folder to scan.
@@ -88,6 +93,9 @@ final class Store: ObservableObject {
     private let scanQueue = DispatchQueue(label: "com.booplex.mountie.scan", qos: .utility)
     private var refreshing = false
 
+    /// FSEvents stream watching configured folders for changes.
+    private var fsStream: FSEventStreamRef?
+
     private init() {
         Self.migrateLegacy()
         autoMounted = Set(loadAutoMount().keys)
@@ -98,10 +106,99 @@ final class Store: ObservableObject {
         _ = refreshInstalledScript()
 
         if !autoMounted.isEmpty && !FileManager.default.fileExists(atPath: Self.agentURL.path) { installAgent() }
+
+        // Event-driven refresh: NSWorkspace mount/unmount notifications.
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        wsCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.onDriveEvent()
+        }
+        wsCenter.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.onDriveEvent()
+        }
+
+        startFSEvents()
+
+        // Safety-net timer: catch anything events might miss (e.g. hdiutil
+        // attach from outside the app). Slow enough to not thrash exFAT drives.
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             self?.refresh()
         }
+    }
+
+    /// Called when a drive is mounted or unmounted system-wide.
+    private func onDriveEvent() {
+        // Small delay to let the filesystem settle before scanning.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.refresh()
+        }
+    }
+
+    /// Start (or restart) the FSEvents watcher on configured folders.
+    private func startFSEvents() {
+        // Stop any existing stream.
+        if let stream = fsStream {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            fsStream = nil
+        }
+
+        let paths = folders.filter { FileManager.default.fileExists(atPath: $0) }
+        guard !paths.isEmpty else { return }
+
+        var context = FSEventStreamContext(
+            version: 0,
+            info: Unmanaged.passUnretained(self).toOpaque(),
+            retain: nil, release: nil, copyDescription: nil
+        )
+
+        let callback: FSEventStreamCallback = { (_, info, _, _, _, _) in
+            guard let info = info else { return }
+            let store = Unmanaged<Store>.fromOpaque(info).takeUnretainedValue()
+            store.onDriveEvent()
+        }
+
+        fsStream = FSEventStreamCreate(
+            kCFAllocatorDefault,
+            callback,
+            &context,
+            paths as CFArray,
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+            0.5, // latency in seconds
+            FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer)
+        )
+        if let stream = fsStream {
+            FSEventStreamSetDispatchQueue(stream, scanQueue)
+            FSEventStreamStart(stream)
+        }
+    }
+
+    // MARK: Notifications
+
+    private var notificationsAuthorized = false
+
+    /// Request notification permission once, then post a notification.
+    func notify(title: String, body: String) {
+        let center = UNUserNotificationCenter.current()
+        if !notificationsAuthorized {
+            center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+                DispatchQueue.main.async {
+                    self?.notificationsAuthorized = granted
+                    if granted { self?.postNotification(title: title, body: body) }
+                }
+            }
+        } else {
+            postNotification(title: title, body: body)
+        }
+    }
+
+    private func postNotification(title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
     }
 
     func isBusy(_ path: String) -> Bool { busy.contains(path) }
@@ -520,6 +617,7 @@ final class Store: ObservableObject {
             DispatchQueue.main.async {
                 if !mounted {
                     self.lastError = "could not mount \(e.name)"
+                    self.notify(title: "Mount failed", body: "Could not mount \(e.name). Check the volume and try again.")
                 }
                 self.setBusy(e.url.path, false)
                 self.refresh()
@@ -651,13 +749,149 @@ final class Store: ObservableObject {
         setBusy(e.url.path, true)
         DispatchQueue.global().async {
             let ok = Self.detachAndVerify(e, folders: self.folders)
+            var detail = "volume busy"
+            if !ok, let procs = self.openFiles(on: e), !procs.isEmpty {
+                detail = "files open by \(procs.prefix(3).joined(separator: ", "))"
+                if procs.count > 3 { detail += " +\(procs.count - 3) more" }
+            }
             DispatchQueue.main.async {
                 if !ok {
-                    self.lastError = "could not eject \(e.name) - volume busy"
+                    self.lastError = "could not eject \(e.name) - \(detail)"
+                    self.notify(title: "Eject failed", body: "Could not eject \(e.name): \(detail).")
                 }
                 self.setBusy(e.url.path, false)
                 self.refresh()
             }
+        }
+    }
+
+    /// Eject all mounted volumes.
+    func ejectAll() {
+        let mounted = entries.filter { $0.isMounted }
+        guard !mounted.isEmpty else { return }
+        setBusy("__ejectAll__", true)
+        DispatchQueue.global().async {
+            var failures: [String] = []
+            for e in mounted {
+                if !Self.detachAndVerify(e, folders: self.folders) {
+                    failures.append(e.name)
+                }
+            }
+            DispatchQueue.main.async {
+                if !failures.isEmpty {
+                    let names = failures.joined(separator: ", ")
+                    self.lastError = "could not eject: \(names)"
+                    self.notify(title: "Eject All", body: "Could not eject: \(names)")
+                }
+                self.setBusy("__ejectAll__", false)
+                self.refresh()
+            }
+        }
+    }
+
+    /// Verify sparsebundle integrity.
+    /// When mounted, runs diskutil verifyVolume on the filesystem.
+    /// When detached, checks the bundle structure (Info.plist, band files).
+    func verifyIntegrity(_ e: ImageEntry) {
+        setBusy(e.url.path, true)
+        DispatchQueue.global().async {
+            var result = "verification failed"
+            var success = false
+
+            if let mp = e.mountPoint, FileManager.default.fileExists(atPath: mp) {
+                // Mounted: verify the APFS filesystem.
+                let (st, data) = Shell.capture("/usr/sbin/diskutil", ["verifyVolume", mp])
+                if st == 0 {
+                    success = true
+                    result = "filesystem verified OK"
+                } else {
+                    let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    result = "filesystem check failed: \(text)"
+                }
+            } else {
+                // Detached: check bundle structure.
+                let fm = FileManager.default
+                let infoPlist = e.url.appendingPathComponent("Info.plist")
+                guard fm.fileExists(atPath: infoPlist.path) else {
+                    result = "Info.plist missing — bundle is corrupt"
+                    DispatchQueue.main.async {
+                        self.lastError = result
+                        self.notify(title: "Verify failed", body: "\(e.name): \(result)")
+                        self.setBusy(e.url.path, false)
+                        self.refresh()
+                    }
+                    return
+                }
+                // Try to parse Info.plist.
+                guard let _ = try? String(contentsOf: infoPlist, encoding: .utf8) else {
+                    result = "Info.plist is not readable"
+                    DispatchQueue.main.async {
+                        self.lastError = result
+                        self.notify(title: "Verify failed", body: "\(e.name): \(result)")
+                        self.setBusy(e.url.path, false)
+                        self.refresh()
+                    }
+                    return
+                }
+                // Check that the sparsebundle directory has bands.
+                let contents = (try? fm.contentsOfDirectory(atPath: e.url.path)) ?? []
+                let bandCount = contents.filter { $0.hasPrefix("bands/") || $0.contains(".band") }.count
+                if bandCount == 0 && contents.count <= 2 {
+                    result = "no band files found — bundle may be empty or corrupt"
+                } else {
+                    success = true
+                    result = "bundle structure OK (\(contents.count) items)"
+                }
+            }
+
+            DispatchQueue.main.async {
+                self.lastError = success ? nil : result
+                if !success {
+                    self.notify(title: "Verify failed", body: "\(e.name): \(result)")
+                }
+                self.setBusy(e.url.path, false)
+                self.refresh()
+            }
+        }
+    }
+
+    /// Check for open files on a mounted volume before ejecting.
+    /// Returns the list of processes holding files open, or nil if clean.
+    func openFiles(on e: ImageEntry) -> [String]? {
+        guard let mp = e.mountPoint else { return nil }
+        let (st, data) = Shell.capture("/usr/sbin/lsof", ["+D", mp])
+        guard st == 0 else { return nil } // lsof returns 1 when no files found
+        let text = String(decoding: data, as: UTF8.self)
+        var processes = Set<String>()
+        for line in text.split(separator: "\n").dropFirst() {
+            let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+            if parts.count >= 1 { processes.insert(String(parts[0])) }
+        }
+        return processes.isEmpty ? nil : Array(processes)
+    }
+
+    // MARK: Launch at login
+
+    /// Whether the app is registered to launch at login.
+    var launchAtLoginEnabled: Bool {
+        if #available(macOS 13.0, *) {
+            return SMAppService.mainApp.status == .enabled
+        }
+        return false
+    }
+
+    /// Toggle launch at login registration.
+    func setLaunchAtLogin(_ enabled: Bool) {
+        guard #available(macOS 13.0, *) else { return }
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            objectWillChange.send()
+        } catch {
+            lastError = "could not update login item: \(error.localizedDescription)"
         }
     }
 
@@ -741,6 +975,9 @@ final class Store: ObservableObject {
                 if st != 0 { msgs.append("resize exited \(st) for \(e.name) (too small to shrink?)") }
                 if reattachErr != 0 { msgs.append("could not remount \(e.name)") }
                 self.lastError = msgs.joined(separator: "; ")
+                if !msgs.isEmpty {
+                    self.notify(title: "Resize failed", body: msgs.joined(separator: ". "))
+                }
                 self.setBusy(e.url.path, false)
                 self.refresh()
             }
@@ -810,6 +1047,7 @@ final class Store: ObservableObject {
                     } else {
                         self.lastError = "delete failed: \(error.localizedDescription)"
                     }
+                    self.notify(title: "Delete failed", body: self.lastError ?? "Unknown error")
                     self.setBusy(e.url.path, false)
                     self.refresh()
                 }

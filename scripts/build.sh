@@ -21,7 +21,7 @@ else
   APP="$HOME/Applications/Mountie.app"
 fi
 
-swiftc -O -parse-as-library -framework SwiftUI -framework AppKit \
+swiftc -O -parse-as-library -framework SwiftUI -framework AppKit -framework UserNotifications -framework ServiceManagement \
   -target arm64-apple-macos13.0 \
   Sources/Shell.swift Sources/Models/ImageEntry.swift Sources/Store.swift Sources/Views/Theme.swift Sources/Views/Components.swift Sources/Views/MainViews.swift \
   -o "${TMPDIR:-/tmp}/mountie-build"

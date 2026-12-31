@@ -34,6 +34,38 @@ final class ManagerWindowController {
 struct ManagerView: View {
     @ObservedObject var store = Store.shared
     @State private var showCreate = false
+    @State private var searchText = ""
+    @State private var sortOrder: SortOrder = .name
+
+    enum SortOrder: String, CaseIterable {
+        case name = "Name"
+        case size = "Size"
+        case state = "State"
+
+        var icon: String {
+            switch self {
+            case .name: return "textformat.abc"
+            case .size: return "internaldrive"
+            case .state: return "circle.lefthalf.filled"
+            }
+        }
+    }
+
+    private var filteredEntries: [ImageEntry] {
+        var result = store.entries
+        if !searchText.isEmpty {
+            result = result.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
+        }
+        switch sortOrder {
+        case .name:
+            result.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        case .size:
+            result.sort { $0.usedGB > $1.usedGB }
+        case .state:
+            result.sort { ($0.isMounted ? 0 : 1, $0.name) < ($1.isMounted ? 0 : 1, $1.name) }
+        }
+        return result
+    }
 
     private var deleteBinding: Binding<Bool> {
         Binding(
@@ -76,6 +108,10 @@ struct ManagerView: View {
                 Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(IconButtonStyle())
                     .help("Refresh")
+                Button { store.ejectAll() } label: { Label("Eject All", systemImage: "eject") }
+                    .buttonStyle(PillButtonStyle(filled: false))
+                    .disabled(!store.entries.contains { $0.isMounted })
+                    .help("Eject all mounted volumes")
                 Button { showCreate = true } label: { Label("New volume", systemImage: "plus") }
                     .buttonStyle(PillButtonStyle(filled: true))
             }
@@ -107,10 +143,49 @@ struct ManagerView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                // Search and sort controls
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.muted)
+                        TextField("Search volumes…", text: $searchText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Theme.card)
+                    .cornerRadius(6)
+
+                    Menu {
+                        ForEach(SortOrder.allCases, id: \.self) { order in
+                            Button {
+                                sortOrder = order
+                            } label: {
+                                Label(order.rawValue, systemImage: order.icon)
+                            }
+                        }
+                    } label: {
+                        Label(sortOrder.rawValue, systemImage: sortOrder.icon)
+                            .font(.system(size: 11))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .frame(width: 100)
+                }
+                .padding(.horizontal, 20)
+
                 ScrollView {
                     VStack(spacing: 10) {
-                        ForEach(store.entries) { e in
-                            ManagerRow(e: e)
+                        if filteredEntries.isEmpty {
+                            Text("No volumes match “\(searchText)”")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.muted)
+                                .padding(.vertical, 20)
+                        } else {
+                            ForEach(filteredEntries) { e in
+                                ManagerRow(e: e)
+                            }
                         }
                     }
                     .padding(.vertical, 2)
@@ -125,6 +200,12 @@ struct ManagerView: View {
                 Label("Pin = mount at login", systemImage: "pin")
                     .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 Spacer()
+                Toggle("Launch at login", isOn: Binding(
+                    get: { store.launchAtLoginEnabled },
+                    set: { store.setLaunchAtLogin($0) }
+                ))
+                .toggleStyle(.checkbox)
+                .font(.system(size: 11))
                 FoldersMenu()
                 Button("Quit") { NSApp.terminate(nil) }
                     .buttonStyle(.plain)

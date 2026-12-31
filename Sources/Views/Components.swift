@@ -80,6 +80,7 @@ struct ManagerRow: View {
                     Button("Open volume") { store.openVolume(e) }.disabled(!e.isMounted)
                     Button("Reveal image in Finder") { store.reveal(e) }
                     Divider()
+                    Button("Verify integrity") { store.verifyIntegrity(e) }
                     Button("Resize…") { store.pendingResize = e }
                     if !inFolder {
                         Button("Move into SparseVolumes") { store.moveToFolder(e) }
