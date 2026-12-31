@@ -105,7 +105,12 @@ final class Store: ObservableObject {
         // when the LaunchAgent plist is already present.
         _ = refreshInstalledScript()
 
-        if !autoMounted.isEmpty && !FileManager.default.fileExists(atPath: Self.agentURL.path) { installAgent() }
+        // Only install agent if user has explicitly enabled auto-mount.
+        // The preference defaults to true for backward compatibility.
+        let autoMountPref = UserDefaults.standard.object(forKey: "autoMountEnabled") as? Bool ?? true
+        if autoMountPref && !autoMounted.isEmpty && !FileManager.default.fileExists(atPath: Self.agentURL.path) {
+            installAgent()
+        }
 
         // Event-driven refresh: NSWorkspace mount/unmount notifications.
         let wsCenter = NSWorkspace.shared.notificationCenter
@@ -484,15 +489,20 @@ final class Store: ObservableObject {
             return true // already up to date
         }
 
-        // Copy atomically: write to temp, then replace.
+        // Atomic replacement: write to temp, then replaceItemAt (APFS atomic).
+        // Falls back to moveItem for first install where destination doesn't exist.
         let dir = Self.scriptURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let tempURL = dir.appendingPathComponent(".mountie-automount.tmp")
         do {
             try bundled.write(to: tempURL, atomically: true, encoding: .utf8)
-            // moveItem refuses to overwrite — remove the old script first.
-            try? FileManager.default.removeItem(at: Self.scriptURL)
-            try FileManager.default.moveItem(at: tempURL, to: Self.scriptURL)
+            var isDir: ObjCBool = false
+            let destExists = FileManager.default.fileExists(atPath: Self.scriptURL.path, isDirectory: &isDir)
+            if destExists {
+                _ = try FileManager.default.replaceItemAt(Self.scriptURL, withItemAt: tempURL)
+            } else {
+                try FileManager.default.moveItem(at: tempURL, to: Self.scriptURL)
+            }
             try FileManager.default.setAttributes([.posixPermissions: 0o755],
                                                   ofItemAtPath: Self.scriptURL.path)
             return true
@@ -900,15 +910,22 @@ final class Store: ObservableObject {
 
     // MARK: Settings
 
-    /// Whether the auto-mount LaunchAgent is installed.
+    /// Whether the user wants auto-mount enabled (persisted preference).
     var autoMountEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: "autoMountEnabled") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "autoMountEnabled") }
+    }
+
+    /// Whether the auto-mount LaunchAgent is currently installed.
+    var autoMountInstalled: Bool {
         FileManager.default.fileExists(atPath: Self.agentURL.path)
     }
 
     /// Enable or disable the auto-mount LaunchAgent.
     func setAutoMountEnabled(_ enabled: Bool) {
+        autoMountEnabled = enabled
         if enabled {
-            if !autoMountEnabled {
+            if !autoMounted.isEmpty && !autoMountInstalled {
                 installAgent()
             }
         } else {

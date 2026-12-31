@@ -267,24 +267,15 @@ struct FoldersMenu: View {
 
 /// Settings sheet: launch at login, auto-mount, notifications, folders, log.
 /// Custom toggle matching the app's terracotta/sage aesthetic.
-struct ThemeToggleStyle: ToggleStyle {
+/// Native macOS switch toggle with themed tint.
+struct ThemedSwitchToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
-        HStack {
+        Toggle(isOn: configuration.$isOn) {
             configuration.label
-            Spacer()
-            ZStack {
-                Capsule()
-                    .fill(configuration.isOn ? Theme.terracotta : Theme.track)
-                    .frame(width: 44, height: 26)
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 20, height: 20)
-                    .shadow(color: Color.black.opacity(0.15), radius: 2, y: 1)
-                    .offset(x: configuration.isOn ? 9 : -9)
-            }
-            .onTapGesture { configuration.isOn.toggle() }
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isOn)
         }
+        .toggleStyle(.switch)
+        .tint(Theme.terracotta)
+        .labelsHidden()
     }
 }
 
@@ -317,136 +308,155 @@ struct SettingsSheet: View {
             }
             .padding(.bottom, 4)
 
-            // General section
-            SettingsCard {
-                VStack(spacing: 12) {
-                    SettingRow(
-                        icon: "gear",
-                        iconColor: Theme.terracotta,
-                        title: "Launch at login",
-                        subtitle: "Start Mountie automatically when you log in."
-                    ) {
-                        Toggle("", isOn: Binding(
-                            get: { store.launchAtLoginEnabled },
-                            set: { store.setLaunchAtLogin($0) }
-                        )).toggleStyle(ThemeToggleStyle())
-                    }
-
-                    Divider().padding(.leading, 44)
-
-                    SettingRow(
-                        icon: "externaldrive.badge.timemachine",
-                        iconColor: Theme.sage,
-                        title: "Auto-mount pinned volumes",
-                        subtitle: "Mount pinned bundles when their drive connects via a background agent."
-                    ) {
-                        Toggle("", isOn: Binding(
-                            get: { store.autoMountEnabled },
-                            set: { store.setAutoMountEnabled($0) }
-                        )).toggleStyle(ThemeToggleStyle())
-                    }
-
-                    Divider().padding(.leading, 44)
-
-                    SettingRow(
-                        icon: "bell",
-                        iconColor: Theme.terracotta,
-                        title: "Notify on failures",
-                        subtitle: "Show a notification when a mount, eject, or resize fails."
-                    ) {
-                        Toggle("", isOn: Binding(
-                            get: { store.notificationsEnabled },
-                            set: { store.notificationsEnabled = $0 }
-                        )).toggleStyle(ThemeToggleStyle())
-                    }
-                }
-            }
-
-            // Folders section
-            SettingsCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Image(systemName: "folder").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.terracotta)
-                        Text("Scan folders").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink)
-                        Spacer()
-                        Button("Add…") { store.chooseFolder() }.font(.system(size: 12)).foregroundStyle(Theme.terracotta)
-                    }
-
-                    if store.folders.isEmpty {
-                        Text("No folders configured. Click Add… to pick one.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.muted)
-                            .padding(.vertical, 4)
-                    } else {
-                        ForEach(store.folders, id: \.self) { folder in
-                            HStack(spacing: 10) {
-                                Image(systemName: "folder.fill")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(Theme.muted)
-                                    .frame(width: 24)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(URL(fileURLWithPath: folder).lastPathComponent)
-                                        .font(.system(size: 13)).foregroundStyle(Theme.ink)
-                                    Text(folder)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Theme.muted)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
+            // Content with scrolling
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // General section
+                    SettingsCard {
+                        VStack(spacing: 12) {
+                            SettingRow(
+                                icon: "gear",
+                                iconColor: Theme.terracotta,
+                                title: "Launch at login",
+                                subtitle: "Start Mountie automatically when you log in."
+                            ) {
+                                Toggle(isOn: Binding(
+                                    get: { store.launchAtLoginEnabled },
+                                    set: { store.setLaunchAtLogin($0) }
+                                )) {
+                                    Text("Launch at login").font(.system(size: 13, weight: .medium, design: .rounded)).foregroundStyle(Theme.ink)
                                 }
-                                Spacer()
-                                Button { store.removeFolder(folder) } label: {
-                                    Image(systemName: "minus.circle.fill")
-                                        .font(.system(size: 16))
-                                        .foregroundStyle(Theme.muted)
-                                }
-                                .buttonStyle(.plain)
+                                .toggleStyle(ThemedSwitchToggleStyle())
                             }
-                            .padding(.vertical, 6)
-                            .padding(.leading, 4)
-                            if folder != store.folders.last {
-                                Divider().padding(.leading, 44)
+
+                            Divider().padding(.leading, 44)
+
+                            SettingRow(
+                                icon: "externaldrive.badge.timemachine",
+                                iconColor: Theme.sage,
+                                title: "Auto-mount pinned volumes",
+                                subtitle: "Mount pinned bundles when their drive connects via a background agent."
+                            ) {
+                                Toggle(isOn: Binding(
+                                    get: { store.autoMountEnabled },
+                                    set: { store.setAutoMountEnabled($0) }
+                                )) {
+                                    Text("Auto-mount pinned volumes").font(.system(size: 13, weight: .medium, design: .rounded)).foregroundStyle(Theme.ink)
+                                }
+                                .toggleStyle(ThemedSwitchToggleStyle())
+                            }
+
+                            Divider().padding(.leading, 44)
+
+                            SettingRow(
+                                icon: "bell",
+                                iconColor: Theme.terracotta,
+                                title: "Notify on failures",
+                                subtitle: "Show a notification when a mount, eject, or resize fails."
+                            ) {
+                                Toggle(isOn: Binding(
+                                    get: { store.notificationsEnabled },
+                                    set: { store.notificationsEnabled = $0 }
+                                )) {
+                                    Text("Notify on failures").font(.system(size: 13, weight: .medium, design: .rounded)).foregroundStyle(Theme.ink)
+                                }
+                                .toggleStyle(ThemedSwitchToggleStyle())
+                            }
+                        }
+                    }
+
+                    // Folders section
+                    SettingsCard {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Image(systemName: "folder").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.terracotta)
+                                Text("Scan folders").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink)
+                                Spacer()
+                                Button("Add…") { store.chooseFolder() }.font(.system(size: 12)).foregroundStyle(Theme.terracotta)
+                            }
+
+                            if store.folders.isEmpty {
+                                Text("No folders configured. Click Add… to pick one.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.vertical, 4)
+                            } else {
+                                VStack(spacing: 0) {
+                                    ForEach(store.folders, id: \.self) { folder in
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "folder.fill")
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(Theme.muted)
+                                                .frame(width: 24)
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(URL(fileURLWithPath: folder).lastPathComponent)
+                                                    .font(.system(size: 13)).foregroundStyle(Theme.ink)
+                                                Text(folder)
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(Theme.muted)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.middle)
+                                            }
+                                            Spacer()
+                                            Button { store.removeFolder(folder) } label: {
+                                                Image(systemName: "minus.circle.fill")
+                                                    .font(.system(size: 16))
+                                                    .foregroundStyle(Theme.muted)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        .padding(.vertical, 6)
+                                        .padding(.leading, 4)
+                                        if folder != store.folders.last {
+                                            Divider().padding(.leading, 44)
+                                        }
+                                    }
+                                }
+                                .frame(maxHeight: 200) // scrollable if many
+                            }
+                        }
+                    }
+
+                    // About / Log section
+                    SettingsCard {
+                        HStack {
+                            SettingRow(
+                                icon: "doc.text",
+                                iconColor: Theme.muted,
+                                title: "Open agent log",
+                                subtitle: "View the auto-mount agent log in Console."
+                            ) {
+                                Button("Open") { store.openAgentLog() }
+                                    .buttonStyle(PillButtonStyle(filled: false, compact: true, width: 80))
+                            }
+
+                            Spacer()
+
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text("Mountie \(store.appVersion)")
+                                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                                    .foregroundStyle(Theme.ink)
+                                Text("Built by Gabi @ Booplex")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.muted)
                             }
                         }
                     }
                 }
+                .padding(.horizontal, 20)
             }
+            .frame(maxHeight: 480)
 
-            // About / Log section
-            SettingsCard {
-                HStack {
-                    SettingRow(
-                        icon: "doc.text",
-                        iconColor: Theme.muted,
-                        title: "Open agent log",
-                        subtitle: "View the auto-mount agent log in Console."
-                    ) {
-                        Button("Open") { store.openAgentLog() }
-                            .buttonStyle(PillButtonStyle(filled: false, compact: true, width: 80))
-                    }
-
-                    Spacer()
-
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("Mountie \(store.appVersion)")
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .foregroundStyle(Theme.ink)
-                        Text("Built by Gabi @ Booplex")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-            }
-
-            // Done button
-            HStack { Spacer() }
-            .overlay(alignment: .bottomTrailing) {
+            // Footer with Done button
+            HStack {
+                Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(PillButtonStyle(filled: true))
-                    .padding(.top, 8)
             }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
         }
-        .padding(20)
         .frame(width: 460)
         .background(Theme.paper)
     }
