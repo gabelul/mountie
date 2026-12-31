@@ -242,6 +242,7 @@ struct PopoverContent: View {
     @ObservedObject var store = Store.shared
     @State private var showCreate = false
     @State private var showSettings = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -285,6 +286,7 @@ struct PopoverContent: View {
                 Button("Open Manager") {
                     showCreate = false
                     ManagerWindowController.shared.show()
+                    dismiss()
                 }
                 .buttonStyle(PillButtonStyle(filled: false, compact: true))
                 Spacer()
