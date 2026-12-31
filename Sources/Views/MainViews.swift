@@ -12,7 +12,7 @@ final class ManagerWindowController {
     func show() {
         if window == nil {
             let w = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 760, height: 600),
+                contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
@@ -37,6 +37,7 @@ struct ManagerView: View {
     @State private var showSettings = false
     @State private var searchText = ""
     @State private var sortOrder: SortOrder = .name
+    @State private var sidebarFilter: SidebarFilter = .all
 
     enum SortOrder: String, CaseIterable {
         case name = "Name"
@@ -52,11 +53,51 @@ struct ManagerView: View {
         }
     }
 
+    enum SidebarFilter: String, CaseIterable {
+        case all = "All Volumes"
+        case mounted = "Mounted"
+        case ejected = "Ejected"
+        case pinned = "Pinned"
+
+        var icon: String {
+            switch self {
+            case .all: return "square.grid.2x2"
+            case .mounted: return "externaldrive.fill.badge.checkmark"
+            case .ejected: return "externaldrive"
+            case .pinned: return "pin.fill"
+            }
+        }
+
+        var count: (Store) -> Int {
+            switch self {
+            case .all: return { $0.entries.count }
+            case .mounted: return { $0.entries.filter { $0.isMounted }.count }
+            case .ejected: return { store in
+                store.entries.filter { entry in
+                    !entry.isMounted && !store.missing.contains(where: { missingPath in entry.url.path.hasPrefix(missingPath) })
+                }.count
+            }
+            case .pinned: return { $0.autoMounted.count }
+            }
+        }
+    }
+
     private var filteredEntries: [ImageEntry] {
         var result = store.entries
+        // Apply sidebar filter
+        switch sidebarFilter {
+        case .all: break
+        case .mounted: result = result.filter { $0.isMounted }
+        case .ejected: result = result.filter { entry in
+            !entry.isMounted && !store.missing.contains(where: { missingPath in entry.url.path.hasPrefix(missingPath) })
+        }
+        case .pinned: result = result.filter { store.autoMounted.contains($0.url.path) }
+        }
+        // Apply search
         if !searchText.isEmpty {
             result = result.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
         }
+        // Apply sort
         switch sortOrder {
         case .name:
             result.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -95,125 +136,208 @@ struct ManagerView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 14) {
-                BrandMark(size: 46)
-                VStack(alignment: .leading, spacing: 2) {
+        HSplitView {
+            // Sidebar
+            VStack(alignment: .leading, spacing: 0) {
+                // Header
+                HStack {
+                    BrandMark(size: 28)
                     Text("Mountie")
-                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
                         .foregroundStyle(Theme.ink)
-                    Text(subtitle)
-                        .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                    Spacer()
                 }
-                Spacer()
-                Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(IconButtonStyle())
-                    .help("Refresh")
-                Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                    .buttonStyle(IconButtonStyle())
-                    .help("Settings")
-                Button { store.ejectAll() } label: { Label("Eject All", systemImage: "eject") }
-                    .buttonStyle(PillButtonStyle(filled: false))
-                    .disabled(!store.entries.contains { $0.isMounted })
-                    .help("Eject all mounted volumes")
-                Button { showCreate = true } label: { Label("New volume", systemImage: "plus") }
-                    .buttonStyle(PillButtonStyle(filled: true))
-            }
-
-            if !store.hasFolders {
-                VStack(spacing: 12) {
-                    DriveBadge(mounted: false, size: 64)
-                    Text("Where do your sparsebundles live?")
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Theme.ink)
-                    Text("Pick a folder or an external drive. Mountie looks two levels down for .sparsebundle images.")
-                        .font(.system(size: 12)).foregroundStyle(Theme.muted)
-                    Button("Add folder…") { store.chooseFolder() }
-                        .buttonStyle(PillButtonStyle(filled: true))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if !store.scanned {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if store.entries.isEmpty {
-                VStack(spacing: 10) {
-                    DriveBadge(mounted: false, size: 64)
-                    Text(store.missing.isEmpty ? "No sparsebundles here yet" : "Drive not connected")
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Theme.ink)
-                    Text(store.missing.isEmpty
-                         ? "Create one with New volume, or add the folder that already has them."
-                         : "Plug it in. Mountie mounts the drive and your volumes show up on their own.")
-                        .font(.system(size: 12)).foregroundStyle(Theme.muted)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                // Search and sort controls
-                HStack(spacing: 8) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.muted)
-                        TextField("Search volumes…", text: $searchText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12))
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(Theme.card)
-                    .cornerRadius(6)
-
-                    Menu {
-                        ForEach(SortOrder.allCases, id: \.self) { order in
-                            Button {
-                                sortOrder = order
-                            } label: {
-                                Label(order.rawValue, systemImage: order.icon)
-                            }
-                        }
-                    } label: {
-                        Label(sortOrder.rawValue, systemImage: sortOrder.icon)
-                            .font(.system(size: 11))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .frame(width: 100)
-                }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Theme.card)
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
 
                 ScrollView {
-                    VStack(spacing: 10) {
-                        if filteredEntries.isEmpty {
-                            Text("No volumes match “\(searchText)”")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.muted)
-                                .padding(.vertical, 20)
-                        } else {
-                            ForEach(filteredEntries) { e in
-                                ManagerRow(e: e)
+                    VStack(alignment: .leading, spacing: 8) {
+                        // Filters
+                        SidebarSectionHeader(title: "Filters")
+                        ForEach(SidebarFilter.allCases, id: \.self) { filter in
+                            FilterChip(
+                                title: filter.rawValue,
+                                count: filter.count(store),
+                                icon: filter.icon,
+                                isSelected: sidebarFilter == filter
+                            ) { sidebarFilter = filter }
+                        }
+
+                        // Locations (configured folders)
+                        if store.hasFolders {
+                            SidebarSectionHeader(title: "Locations")
+                            ForEach(store.folders, id: \.self) { folder in
+                                let folderName = URL(fileURLWithPath: folder).lastPathComponent
+                                let folderCount = store.entries.filter { $0.url.path.hasPrefix(folder) }.count
+                                FilterChip(
+                                    title: folderName,
+                                    count: folderCount,
+                                    icon: "folder.fill",
+                                    isSelected: false
+                                ) {}
+                                .disabled(true) // locations are info-only for now
+                                .opacity(0.6)
                             }
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 10)
+                }
+                .background(Theme.paper)
+
+                Spacer()
+
+                // Footer
+                VStack(spacing: 6) {
+                    if let err = store.lastError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(Color(nsColor: NSColor(hex: 0xC0392B)))
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                    }
+                    HStack {
+                        Label("Pin = mount at login", systemImage: "pin")
+                            .font(.system(size: 10)).foregroundStyle(Theme.muted)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    HStack {
+                        FoldersMenu()
+                        Spacer()
+                        Button("Quit") { NSApp.terminate(nil) }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10)).foregroundStyle(Theme.muted)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+                }
+                .background(Theme.card)
+                .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+            }
+            .frame(minWidth: 200, maxWidth: 240)
+            .background(Theme.paper)
+
+            // Main content
+            VStack(alignment: .leading, spacing: 0) {
+                // Toolbar
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(sidebarFilter.rawValue)
+                            .font(.system(size: 20, weight: .bold, design: .rounded))
+                            .foregroundStyle(Theme.ink)
+                        Text(subtitle)
+                            .font(.system(size: 11)).foregroundStyle(Theme.muted)
+                    }
+                    Spacer()
+                    Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(IconButtonStyle())
+                        .help("Refresh")
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                        .buttonStyle(IconButtonStyle())
+                        .help("Settings")
+                    Button { store.ejectAll() } label: { Label("Eject All", systemImage: "eject") }
+                        .buttonStyle(PillButtonStyle(filled: false, compact: true))
+                        .disabled(!store.entries.contains { $0.isMounted })
+                        .help("Eject all mounted volumes")
+                    Button { showCreate = true } label: { Label("New volume", systemImage: "plus") }
+                        .buttonStyle(PillButtonStyle(filled: true, compact: true))
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .background(Theme.card)
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+
+                if !store.hasFolders {
+                    VStack(spacing: 12) {
+                        DriveBadge(state: .ejected, size: 64)
+                        Text("Where do your sparsebundles live?")
+                            .font(.system(size: 16, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Theme.ink)
+                        Text("Pick a folder or an external drive. Mountie looks two levels down for .sparsebundle images.")
+                            .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                        Button("Add folder…") { store.chooseFolder() }
+                            .buttonStyle(PillButtonStyle(filled: true))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.paper)
+                } else if !store.scanned {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Theme.paper)
+                } else if store.entries.isEmpty {
+                    VStack(spacing: 10) {
+                        DriveBadge(state: .ejected, size: 64)
+                        Text(store.missing.isEmpty ? "No sparsebundles here yet" : "Drive not connected")
+                            .font(.system(size: 16, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Theme.ink)
+                        Text(store.missing.isEmpty
+                             ? "Create one with New volume, or add the folder that already has them."
+                             : "Plug it in. Mountie mounts the drive and your volumes show up on their own.")
+                            .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.paper)
+                } else {
+                    // Search and sort controls
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.muted)
+                            TextField("Search volumes…", text: $searchText)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Theme.card)
+                        .cornerRadius(6)
+
+                        Menu {
+                            ForEach(SortOrder.allCases, id: \.self) { order in
+                                Button {
+                                    sortOrder = order
+                                } label: {
+                                    Label(order.rawValue, systemImage: order.icon)
+                                }
+                            }
+                        } label: {
+                            Label(sortOrder.rawValue, systemImage: sortOrder.icon)
+                                .font(.system(size: 11))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .frame(width: 100)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .background(Theme.paper)
+
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            if filteredEntries.isEmpty {
+                                Text("No volumes match \"\(searchText)\"")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.vertical, 20)
+                            } else {
+                                ForEach(filteredEntries) { e in
+                                    ManagerRow(e: e)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                    }
+                    .background(Theme.paper)
                 }
             }
-
-            if let err = store.lastError {
-                Text(err).font(.caption).foregroundStyle(Color(nsColor: NSColor(hex: 0xC0392B)))
-            }
-
-            HStack {
-                Label("Pin = mount at login", systemImage: "pin")
-                    .font(.system(size: 11)).foregroundStyle(Theme.muted)
-                Spacer()
-                FoldersMenu()
-                Button("Quit") { NSApp.terminate(nil) }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11)).foregroundStyle(Theme.muted)
-            }
+            .frame(minWidth: 500)
+            .background(Theme.paper)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 6)
-        .padding(.bottom, 14)
-        .frame(minWidth: 700, minHeight: 480)
+        .frame(minWidth: 800, minHeight: 520)
         .background(Theme.paper)
         .tint(Theme.terracotta)
         .sheet(isPresented: $showCreate) { CreateSheet() }

@@ -46,18 +46,101 @@ struct BrandMark: View {
     }
 }
 
-/// Rounded-square drive badge; sage when mounted, soft paper when ejected.
+/// Status badge with icon + text (accessible, not color-dependent).
+struct StatusBadge: View {
+    enum State { case mounted, ejected, offline, busy }
+    let state: State
+    var compact = false
+
+    private var config: (icon: String, text: String, color: Color, bgOpacity: Double) {
+        switch state {
+        case .mounted: return ("checkmark.circle.fill", "Mounted", Theme.sage, 0.14)
+        case .ejected: return ("externaldrive", "Ejected", Theme.muted, 0.14)
+        case .offline: return ("exclamationmark.triangle.fill", "Offline", Theme.muted, 0.12)
+        case .busy: return ("hourglass", "Busy", Theme.terracotta, 0.14)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: compact ? 3 : 4) {
+            Image(systemName: config.icon)
+                .font(.system(size: compact ? 9 : 10.5, weight: .medium))
+            if !compact {
+                Text(config.text)
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+            }
+        }
+        .padding(.horizontal, compact ? 6 : 7)
+        .padding(.vertical, compact ? 1.5 : 2)
+        .background(Capsule().fill(config.color.opacity(config.bgOpacity)))
+        .foregroundStyle(config.color)
+    }
+}
+
+/// Dimensional drive badge with gradient body + LED status indicator.
 struct DriveBadge: View {
-    let mounted: Bool
+    enum State { case mounted, ejected, offline }
+    let state: State
     var size: CGFloat = 42
+
+    private var bodyGradient: LinearGradient {
+        switch state {
+        case .mounted:
+            return LinearGradient(colors: [Color(nsColor: NSColor(hex: 0x7FB583)), Color(nsColor: NSColor(hex: 0x5B8A5E))], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .ejected:
+            return LinearGradient(colors: [Color(nsColor: NSColor(hex: 0xFFFAF0)), Color(nsColor: NSColor(hex: 0xE8DCC8))], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .offline:
+            return LinearGradient(colors: [Color(nsColor: NSColor(hex: 0xA69584)), Color(nsColor: NSColor(hex: 0x8C7B6B))], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
+
+    private var iconName: String {
+        switch state {
+        case .mounted: return "externaldrive.fill.badge.checkmark"
+        case .ejected: return "externaldrive"
+        case .offline: return "externaldrive.badge.exclamationmark"
+        }
+    }
+
+    private var iconColor: Color {
+        switch state {
+        case .mounted: return Theme.sage
+        case .ejected: return Theme.muted
+        case .offline: return Theme.muted
+        }
+    }
+
+    private var ledColor: Color {
+        switch state {
+        case .mounted: return Color(nsColor: NSColor(hex: 0x27AE60))
+        case .ejected: return Color(nsColor: NSColor(hex: 0xBDC3C7))
+        case .offline: return Color(nsColor: NSColor(hex: 0xE74C3C)).opacity(0.6)
+        }
+    }
 
     var body: some View {
         ZStack {
+            // Drive body with subtle 3D gradient
             RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .fill(mounted ? Theme.sage.opacity(0.18) : Theme.track)
-            Image(systemName: mounted ? "externaldrive.fill.badge.checkmark" : "externaldrive")
+                .fill(bodyGradient)
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                        .stroke(Theme.line.opacity(0.3), lineWidth: 0.5)
+                )
+                .shadow(color: Color.black.opacity(0.08), radius: 2, y: 1)
+
+            // Drive icon
+            Image(systemName: iconName)
                 .font(.system(size: size * 0.42, weight: .medium))
-                .foregroundStyle(mounted ? Theme.sage : Theme.muted)
+                .foregroundStyle(iconColor)
+
+            // LED indicator (bottom-right)
+            Circle()
+                .fill(ledColor)
+                .frame(width: size * 0.16, height: size * 0.16)
+                .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: 0.5))
+                .shadow(color: ledColor.opacity(0.5), radius: size * 0.08)
+                .offset(x: size * 0.28, y: size * 0.28)
         }
         .frame(width: size, height: size)
     }
@@ -138,5 +221,56 @@ struct IconButtonStyle: ButtonStyle {
             )
             .opacity(configuration.isPressed ? 0.6 : 1)
             .contentShape(Rectangle())
+    }
+}
+
+/// Filter chip for sidebar sections.
+struct FilterChip: View {
+    let title: String
+    let count: Int
+    let icon: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .medium))
+                Text(title)
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                Text("\(count)")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(isSelected ? Color.white.opacity(0.2) : Theme.track))
+                    .foregroundStyle(isSelected ? Color.white : Theme.muted)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isSelected ? Theme.terracotta : Theme.card)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(isSelected ? Color.clear : Theme.line, lineWidth: 1)
+            )
+            .foregroundStyle(isSelected ? Color.white : Theme.ink)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Section header in sidebar.
+struct SidebarSectionHeader: View {
+    let title: String
+    var body: some View {
+        Text(title.uppercased())
+            .font(.system(size: 10, weight: .semibold, design: .rounded))
+            .foregroundStyle(Theme.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
     }
 }

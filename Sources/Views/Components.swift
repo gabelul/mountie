@@ -7,14 +7,20 @@ struct PopoverRow: View {
     @ObservedObject var store = Store.shared
     let e: ImageEntry
 
+    private var driveState: DriveBadge.State {
+        if e.isMounted { return .mounted }
+        if store.missing.contains(where: { e.url.path.hasPrefix($0) }) { return .offline }
+        return .ejected
+    }
+
     var body: some View {
         HStack(spacing: 10) {
-            DriveBadge(mounted: e.isMounted, size: 34)
+            DriveBadge(state: driveState, size: 34)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(e.name).font(.system(size: 13, weight: .semibold, design: .rounded))
                         .foregroundStyle(Theme.ink)
-                    StatusPill(mounted: e.isMounted)
+                    StatusBadge(state: e.isMounted ? .mounted : .ejected, compact: true)
                 }
                 UsageBar(used: e.usedGB, limit: e.limitGB)
                 Text(e.statusText).font(.system(size: 10.5)).foregroundStyle(Theme.muted)
@@ -46,14 +52,20 @@ struct ManagerRow: View {
         store.primary.map { e.url.deletingLastPathComponent() == $0.appendingPathComponent("SparseVolumes") } ?? false
     }
 
+    private var driveState: DriveBadge.State {
+        if e.isMounted { return .mounted }
+        if store.missing.contains(where: { e.url.path.hasPrefix($0) }) { return .offline }
+        return .ejected
+    }
+
     var body: some View {
         HStack(spacing: 14) {
-            DriveBadge(mounted: e.isMounted)
+            DriveBadge(state: driveState)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
                     Text(e.name).font(.system(size: 15, weight: .semibold, design: .rounded))
                         .foregroundStyle(Theme.ink)
-                    StatusPill(mounted: e.isMounted)
+                    StatusBadge(state: e.isMounted ? .mounted : .ejected)
                 }
                 UsageBar(used: e.usedGB, limit: e.limitGB)
                 Text(e.statusText).font(.system(size: 11.5)).foregroundStyle(Theme.muted)
