@@ -34,6 +34,7 @@ final class ManagerWindowController {
 struct ManagerView: View {
     @ObservedObject var store = Store.shared
     @State private var showCreate = false
+    @State private var showSettings = false
     @State private var searchText = ""
     @State private var sortOrder: SortOrder = .name
 
@@ -108,6 +109,9 @@ struct ManagerView: View {
                 Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(IconButtonStyle())
                     .help("Refresh")
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    .buttonStyle(IconButtonStyle())
+                    .help("Settings")
                 Button { store.ejectAll() } label: { Label("Eject All", systemImage: "eject") }
                     .buttonStyle(PillButtonStyle(filled: false))
                     .disabled(!store.entries.contains { $0.isMounted })
@@ -200,12 +204,6 @@ struct ManagerView: View {
                 Label("Pin = mount at login", systemImage: "pin")
                     .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 Spacer()
-                Toggle("Launch at login", isOn: Binding(
-                    get: { store.launchAtLoginEnabled },
-                    set: { store.setLaunchAtLogin($0) }
-                ))
-                .toggleStyle(.checkbox)
-                .font(.system(size: 11))
                 FoldersMenu()
                 Button("Quit") { NSApp.terminate(nil) }
                     .buttonStyle(.plain)
@@ -219,6 +217,7 @@ struct ManagerView: View {
         .background(Theme.paper)
         .tint(Theme.terracotta)
         .sheet(isPresented: $showCreate) { CreateSheet() }
+        .sheet(isPresented: $showSettings) { SettingsSheet() }
         .sheet(isPresented: resizeBinding) {
             if let e = store.pendingResize {
                 ResizeSheet(entry: e)
@@ -242,6 +241,7 @@ struct ManagerView: View {
 struct PopoverContent: View {
     @ObservedObject var store = Store.shared
     @State private var showCreate = false
+    @State private var showSettings = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -257,6 +257,9 @@ struct PopoverContent: View {
                 Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(IconButtonStyle())
                     .help("Refresh")
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    .buttonStyle(IconButtonStyle())
+                    .help("Settings")
             }
 
             if !store.hasFolders {
@@ -295,6 +298,7 @@ struct PopoverContent: View {
         .background(Theme.paper)
         .tint(Theme.terracotta)
         .sheet(isPresented: $showCreate) { CreateSheet() }
+        .sheet(isPresented: $showSettings) { SettingsSheet() }
     }
 }
 

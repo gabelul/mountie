@@ -5,6 +5,13 @@ All notable changes to Mountie. Format loosely follows Keep a Changelog.
 ## [Unreleased]
 
 ### Added
+- Settings panel (gear icon in manager window and popover):
+  - Launch at login toggle (SMAppService)
+  - Auto-mount volumes toggle (installs/removes the LaunchAgent)
+  - Notifications toggle (defaults to on)
+  - Scan folders list with add/remove
+  - Open agent log button
+  - App version display
 - Event-driven refresh: NSWorkspace mount/unmount notifications replace blind polling (safety-net timer reduced from 4s to 30s)
 - FSEvents watcher on configured folders — folder changes trigger instant refresh
 - User notifications on mount/eject/delete/resize failures (requires one-time permission)
@@ -13,9 +20,11 @@ All notable changes to Mountie. Format loosely follows Keep a Changelog.
 - Sort picker: name, size, or mount state
 - Open-files detail in eject failure messages (via lsof)
 - Verify integrity action: `diskutil verifyVolume` when mounted, bundle structure check when detached
-- Launch at login toggle (SMAppService)
 - Integration test script (`scripts/test.sh`) with disposable sparsebundles — 13 tests covering create/attach/detach/resize/verify/data survival
 - This CHANGELOG
+
+### Fixed
+- `refreshInstalledScript`: removed existing file before move so updates don't fail when the script already exists
 
 ## [0.1.0] - 2026-12-30
 

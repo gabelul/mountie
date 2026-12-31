@@ -180,6 +180,7 @@ final class Store: ObservableObject {
 
     /// Request notification permission once, then post a notification.
     func notify(title: String, body: String) {
+        guard notificationsEnabled else { return }
         let center = UNUserNotificationCenter.current()
         if !notificationsAuthorized {
             center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
@@ -489,6 +490,8 @@ final class Store: ObservableObject {
         let tempURL = dir.appendingPathComponent(".mountie-automount.tmp")
         do {
             try bundled.write(to: tempURL, atomically: true, encoding: .utf8)
+            // moveItem refuses to overwrite — remove the old script first.
+            try? FileManager.default.removeItem(at: Self.scriptURL)
             try FileManager.default.moveItem(at: tempURL, to: Self.scriptURL)
             try FileManager.default.setAttributes([.posixPermissions: 0o755],
                                                   ofItemAtPath: Self.scriptURL.path)
@@ -893,6 +896,49 @@ final class Store: ObservableObject {
         } catch {
             lastError = "could not update login item: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: Settings
+
+    /// Whether the auto-mount LaunchAgent is installed.
+    var autoMountEnabled: Bool {
+        FileManager.default.fileExists(atPath: Self.agentURL.path)
+    }
+
+    /// Enable or disable the auto-mount LaunchAgent.
+    func setAutoMountEnabled(_ enabled: Bool) {
+        if enabled {
+            if !autoMountEnabled {
+                installAgent()
+            }
+        } else {
+            // Unload the agent and remove the plist.
+            _ = Shell.run("/bin/launchctl", ["bootout", "gui/\(getuid())/com.booplex.mountie.automount"])
+            try? FileManager.default.removeItem(at: Self.agentURL)
+            objectWillChange.send()
+        }
+    }
+
+    /// Whether failure notifications are enabled. Defaults to true.
+    var notificationsEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: "notificationsEnabled") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "notificationsEnabled") }
+    }
+
+    /// Open the auto-mount agent log file.
+    func openAgentLog() {
+        let logURL = URL(fileURLWithPath:
+            NSHomeDirectory() + "/Library/Logs/mountie-automount.log")
+        if FileManager.default.fileExists(atPath: logURL.path) {
+            NSWorkspace.shared.open(logURL)
+        } else {
+            lastError = "no agent log yet — mount or unmount a drive first"
+        }
+    }
+
+    /// App version from the bundle.
+    var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
     }
 
     func create(name: String, gb: Int) {

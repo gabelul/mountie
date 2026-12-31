@@ -264,3 +264,96 @@ struct FoldersMenu: View {
         .foregroundStyle(Theme.muted)
     }
 }
+
+/// Settings sheet: launch at login, auto-mount, notifications, folders, log.
+struct SettingsSheet: View {
+    @ObservedObject var store = Store.shared
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Settings").font(.headline)
+
+            // Launch at login
+            Toggle("Launch Mountie at login", isOn: Binding(
+                get: { store.launchAtLoginEnabled },
+                set: { store.setLaunchAtLogin($0) }
+            ))
+            .toggleStyle(.checkbox)
+
+            // Auto-mount
+            Toggle("Auto-mount pinned volumes", isOn: Binding(
+                get: { store.autoMountEnabled },
+                set: { store.setAutoMountEnabled($0) }
+            ))
+            .toggleStyle(.checkbox)
+            Text("Installs a background agent that mounts your pinned volumes when their drive connects.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            // Notifications
+            Toggle("Notify on failures", isOn: Binding(
+                get: { store.notificationsEnabled },
+                set: { store.notificationsEnabled = $0 }
+            ))
+            .toggleStyle(.checkbox)
+            Text("Shows a notification when a mount, eject, or resize fails.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Divider()
+
+            // Scan folders
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Scan folders").font(.subheadline).fontWeight(.medium)
+                if store.folders.isEmpty {
+                    Text("No folders configured.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(store.folders, id: \.self) { folder in
+                        HStack {
+                            Text(URL(fileURLWithPath: folder).lastPathComponent)
+                                .font(.system(size: 12))
+                            Spacer()
+                            Text(folder)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Button {
+                                store.removeFolder(folder)
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                Button("Add folder…") { store.chooseFolder() }
+                    .font(.system(size: 12))
+            }
+
+            Divider()
+
+            // Log and version
+            HStack {
+                Button("Open agent log") { store.openAgentLog() }
+                    .font(.system(size: 12))
+                Spacer()
+                Text("Mountie \(store.appVersion)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+}
