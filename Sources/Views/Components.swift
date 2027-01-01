@@ -431,7 +431,7 @@ struct SettingsSheet: View {
 
                     // About / Log section
                     SettingsCard {
-                        HStack {
+                        VStack(spacing: 12) {
                             SettingRow(
                                 icon: "doc.text",
                                 iconColor: Theme.muted,
@@ -442,15 +442,26 @@ struct SettingsSheet: View {
                                     .buttonStyle(PillButtonStyle(filled: false, compact: true, width: 80))
                             }
 
-                            Spacer()
+                            SettingRow(
+                                icon: "arrow.clockwise.circle",
+                                iconColor: Theme.terracotta,
+                                title: "Show onboarding",
+                                subtitle: "Re-run the first-time setup guide."
+                            ) {
+                                Button("Show") { store.showOnboarding() }
+                                    .buttonStyle(PillButtonStyle(filled: false, compact: true, width: 80))
+                            }
 
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text("Mountie \(store.appVersion)")
-                                    .font(.system(size: 12, weight: .medium, design: .rounded))
-                                    .foregroundStyle(Theme.ink)
-                                Text("Built by Gabi @ Booplex")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Theme.muted)
+                            HStack {
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text("Mountie \(store.appVersion)")
+                                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                                        .foregroundStyle(Theme.ink)
+                                    Text("Built by Gabi @ Booplex")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Theme.muted)
+                                }
                             }
                         }
                     }
@@ -507,5 +518,409 @@ struct SettingRow<Control: View>: View {
             Spacer()
             control
         }
+    }
+}
+
+/// First-run onboarding: Choose drive → Create/find workspace → Open in Finder.
+struct OnboardingView: View {
+    @ObservedObject var store = Store.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var step = 0
+    @State private var selectedDrive: URL?
+    @State private var workspaceName = ""
+    @State private var workspaceSizeGB = 32.0
+    @State private var existingBundles: [URL] = []
+    @State private var showExisting = false
+    @State private var isCreating = false
+    @State private var creatingMessage = ""
+    @State private var createdBundlePath = ""
+    @State private var selectedExistingBundlePath = ""
+    @State private var finishMessage = ""
+    @State private var mountPointPath = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Progress indicator
+            HStack(spacing: 8) {
+                ForEach(0..<3) { i in
+                    Circle()
+                        .fill(i <= step ? Theme.terracotta : Theme.track)
+                        .frame(width: 10, height: 10)
+                    if i < 2 {
+                        Rectangle()
+                            .fill(i < step ? Theme.terracotta : Theme.track)
+                            .frame(height: 2)
+                    }
+                }
+            }
+            .padding(.top, 20)
+            .padding(.bottom, 24)
+
+            // Content
+            Group {
+                switch step {
+                case 0: chooseDriveStep
+                case 1: createWorkspaceStep
+                case 2: finishStep
+                default: chooseDriveStep
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.easeInOut(duration: 0.2), value: step)
+
+            // Navigation
+            HStack {
+                if step > 0 {
+                    Button("Back") { step -= 1 }
+                        .buttonStyle(PillButtonStyle(filled: false, compact: true))
+                } else {
+                    Button("Skip") { completeOnboarding() }
+                        .buttonStyle(PillButtonStyle(filled: false, compact: true))
+                        .foregroundStyle(Theme.muted)
+                }
+                Spacer()
+                if step < 2 {
+                    Button(step == 1 ? "Create workspace" : "Continue") { nextStep() }
+                        .buttonStyle(PillButtonStyle(filled: true))
+                        .disabled(!canProceed)
+                } else {
+                    Button("Start using Mountie") { completeOnboarding() }
+                        .buttonStyle(PillButtonStyle(filled: true))
+                }
+            }
+            .padding(20)
+        }
+        .frame(width: 500, height: 420)
+        .background(Theme.paper)
+        .onAppear { scanForExistingBundles() }
+    }
+
+    private var chooseDriveStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Where do your volumes live?")
+                .font(.system(size: 22, weight: .bold, design: .rounded))
+                .foregroundStyle(Theme.ink)
+            Text("Pick an external drive or folder. Mountie will create a Mac-compatible workspace (sparsebundle) on it, so your files work reliably on macOS without reformatting the drive.")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            DriveBadge(state: .ejected, size: 80)
+                .padding(.vertical, 8)
+
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(driveCandidates(), id: \.path) { url in
+                    Button { 
+                        selectedDrive = url
+                        scanForExistingBundles()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: selectedDrive == url ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(selectedDrive == url ? Theme.terracotta : Theme.muted)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(url.lastPathComponent)
+                                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                                    .foregroundStyle(Theme.ink)
+                                Text(url.path)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.muted)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(selectedDrive == url ? Theme.terracotta.opacity(0.1) : Theme.card))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(selectedDrive == url ? Theme.terracotta : Theme.line, lineWidth: selectedDrive == url ? 2 : 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+                if driveCandidates().isEmpty {
+                    Text("No external drives found. Connect a drive and click Refresh.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.muted)
+                        .padding(.vertical, 8)
+                    Button("Refresh") { }
+                        .buttonStyle(PillButtonStyle(filled: false, compact: true))
+                }
+                Button("Choose another folder…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = false
+                    panel.canChooseDirectories = true
+                    panel.allowsMultipleSelection = false
+                    panel.prompt = "Use this folder"
+                    panel.message = "Pick a folder on any drive for your workspace."
+                    if panel.runModal() == .OK, let url = panel.url {
+                        selectedDrive = url
+                        scanForExistingBundles()
+                    }
+                }
+                .buttonStyle(PillButtonStyle(filled: false, compact: true))
+                .padding(.top, 8)
+            }
+        }
+        .padding(20)
+    }
+
+    private var createWorkspaceStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Create your workspace")
+                .font(.system(size: 22, weight: .bold, design: .rounded))
+                .foregroundStyle(Theme.ink)
+            Text("A workspace is a sparsebundle disk image that lives on your drive. It gives you a Mac-native APFS volume with reliable eject, encryption, and auto-mount — without reformatting the drive.")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if isCreating {
+                ProgressView()
+                    .padding(.vertical, 20)
+                Text(creatingMessage)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted)
+            } else if !existingBundles.isEmpty {
+                Toggle("Use existing sparsebundle", isOn: $showExisting)
+                    .toggleStyle(.switch)
+                    .tint(Theme.terracotta)
+
+                if showExisting {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(existingBundles, id: \.path) { bundle in
+                            Button {
+                                selectedExistingBundlePath = bundle.path
+                            } label: {
+                                HStack {
+                                    Image(systemName: selectedExistingBundlePath == bundle.path ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(selectedExistingBundlePath == bundle.path ? Theme.terracotta : Theme.muted)
+                                    Text(bundle.lastPathComponent)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Theme.ink)
+                                    Spacer()
+                                }
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.card))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(selectedExistingBundlePath == bundle.path ? Theme.terracotta : Theme.line, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if selectedExistingBundlePath.isEmpty && !existingBundles.isEmpty {
+                        Text("Select a sparsebundle to use")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField("Workspace name (e.g. Work, Media, Backups)", text: $workspaceName)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 14))
+
+                        HStack {
+                            Text("Size limit").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                            GigPicker(gb: $workspaceSizeGB, minGB: 8, maxGB: 512)
+                        }
+                        Text("Sparse: space is only used as you fill it. The limit is just a ceiling.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("Workspace name (e.g. Work, Media, Backups)", text: $workspaceName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 14))
+
+                    HStack {
+                        Text("Size limit").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                        GigPicker(gb: $workspaceSizeGB, minGB: 8, maxGB: 512)
+                    }
+                    Text("Sparse: space is only used as you fill it. The limit is just a ceiling.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+        }
+        .padding(20)
+    }
+
+    private var finishStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 48, weight: .medium))
+                .foregroundStyle(Theme.sage)
+            Text("You're all set!")
+                .font(.system(size: 22, weight: .bold, design: .rounded))
+                .foregroundStyle(Theme.ink)
+            Text(finishMessage)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let drive = selectedDrive {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        DriveBadge(state: .ejected, size: 32)
+                        Text(drive.lastPathComponent)
+                            .font(.system(size: 14, weight: .medium, design: .rounded))
+                            .foregroundStyle(Theme.ink)
+                        Spacer()
+                    }
+                    if !createdBundlePath.isEmpty {
+                        Text("Workspace: \(URL(fileURLWithPath: createdBundlePath).lastPathComponent)")
+                            .font(.caption).foregroundStyle(Theme.muted)
+                    } else if !selectedExistingBundlePath.isEmpty {
+                        Text("Using existing sparsebundle")
+                            .font(.caption).foregroundStyle(Theme.muted)
+                    }
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.card))
+            }
+
+            if !mountPointPath.isEmpty {
+                Button("Open in Finder") {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: mountPointPath))
+                }
+                .buttonStyle(PillButtonStyle(filled: true, compact: true))
+                .padding(.top, 8)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Auto-mount on connect", systemImage: "externaldrive.badge.timemachine")
+                Label("Safe eject from menu bar", systemImage: "eject")
+                Label("Resize anytime", systemImage: "arrow.up.left.and.arrow.down.right")
+                Label("Verify integrity", systemImage: "checkmark.shield")
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(Theme.muted)
+        }
+        .padding(20)
+    }
+
+    private func driveCandidates() -> [URL] {
+        let keys: [URLResourceKey] = [
+            .volumeIsInternalKey,
+            .volumeIsLocalKey,
+            .volumeIsReadOnlyKey
+        ]
+        let volumes = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: keys,
+            options: [.skipHiddenVolumes]
+        ) ?? []
+
+        return volumes.filter { url in
+            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return false }
+            return values.volumeIsInternal == false
+                && values.volumeIsLocal == true
+                && values.volumeIsReadOnly == false
+        }
+    }
+
+    private func scanForExistingBundles() {
+        guard let drive = selectedDrive else { return }
+        existingBundles = []
+        selectedExistingBundlePath = ""
+        
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fm = FileManager.default
+            var bundles: [URL] = []
+            if let enumerator = fm.enumerator(at: drive, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+                for case let url as URL in enumerator {
+                    if url.pathExtension == "sparsebundle" {
+                        bundles.append(url)
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                self.existingBundles = bundles
+                if bundles.count == 1 {
+                    self.selectedExistingBundlePath = bundles[0].path
+                    self.showExisting = true
+                }
+            }
+        }
+    }
+
+    private var canProceed: Bool {
+        switch step {
+        case 0: return selectedDrive != nil
+        case 1:
+            if showExisting {
+                return !selectedExistingBundlePath.isEmpty
+            } else {
+                return !workspaceName.trimmingCharacters(in: .whitespaces).isEmpty
+            }
+        default: return true
+        }
+    }
+
+    private func nextStep() {
+        if step == 1 {
+            createOrSelectWorkspace()
+        } else if step < 2 {
+            step += 1
+        }
+    }
+
+    private func createOrSelectWorkspace() {
+        guard selectedDrive != nil else { return }
+        
+        if showExisting, !selectedExistingBundlePath.isEmpty {
+            // Use existing bundle
+            createdBundlePath = selectedExistingBundlePath
+            registerAndMount(selectedExistingBundlePath)
+        } else {
+            // Create new bundle
+            isCreating = true
+            creatingMessage = "Creating \(workspaceName).sparsebundle…"
+            
+            DispatchQueue.global(qos: .userInitiated).async {
+                let path = Store.shared.create(name: self.workspaceName, gb: Int(self.workspaceSizeGB), destination: self.selectedDrive)
+                DispatchQueue.main.async {
+                    self.isCreating = false
+                    if let createdPath = path, !createdPath.isEmpty {
+                        self.createdBundlePath = createdPath
+                        self.registerAndMount(createdPath)
+                    } else {
+                        self.creatingMessage = Store.shared.lastError ?? "Creation failed"
+                    }
+                }
+            }
+        }
+    }
+
+    private func registerAndMount(_ bundlePath: String) {
+        creatingMessage = "Registering folder and mounting…"
+        
+        DispatchQueue.global(qos: .userInitiated).async {
+            // Register the parent folder
+            let bundleURL = URL(fileURLWithPath: bundlePath)
+            let parentFolder = bundleURL.deletingLastPathComponent()
+            
+            DispatchQueue.main.async {
+                Store.shared.addFolder(parentFolder)
+            }
+            
+            // Mount the bundle
+            Store.shared.mountByPath(bundleURL)
+            
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                let mp = Store.shared.entries.first(where: { $0.url.path == bundlePath })?.mountPoint
+                self.mountPointPath = mp ?? ""
+                self.finishMessage = !self.mountPointPath.isEmpty
+                    ? "Your workspace is ready and mounted."
+                    : "Workspace created but could not mount automatically. You can mount it from the menu bar."
+                self.step = 2
+            }
+        }
+    }
+
+    private func completeOnboarding() {
+        store.onboardingComplete = true
+        dismiss()
     }
 }

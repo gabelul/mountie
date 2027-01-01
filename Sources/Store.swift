@@ -30,6 +30,17 @@ final class Store: ObservableObject {
     /// Bundle paths registered for automatic mounting at login.
     @Published var autoMounted: Set<String> = []
 
+    /// Onboarding state: true if user has completed onboarding (or skipped).
+    var onboardingComplete: Bool {
+        get { UserDefaults.standard.bool(forKey: "onboardingComplete") }
+        set { UserDefaults.standard.set(newValue, forKey: "onboardingComplete") }
+    }
+
+    /// Show onboarding on first launch (or when user requests it).
+    func showOnboarding() {
+        onboardingComplete = false
+    }
+
     /// Shared advisory lock with the Python LaunchAgent so Swift and the
     /// agent never detach/modify the same bundle simultaneously.
     private static let lockURL = URL(fileURLWithPath:
@@ -419,7 +430,7 @@ final class Store: ObservableObject {
         return out
     }
 
-    /// Write the registry and (re)install the LaunchAgent.
+    /// Write the registry and (re)install the LaunchAgent if auto-mount is enabled.
     func saveAutoMount(_ registry: [String: String]) {
         let dir = Self.confURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -430,7 +441,9 @@ final class Store: ObservableObject {
             lastError = "could not write automount.conf: \(error.localizedDescription)"
             return
         }
-        installAgent()
+        if autoMountEnabled {
+            installAgent()
+        }
         autoMounted = Set(registry.keys)
     }
 
@@ -636,6 +649,20 @@ final class Store: ObservableObject {
                 self.refresh()
             }
         }
+    }
+
+    /// Mount a sparsebundle by URL path. Creates a minimal ImageEntry and mounts it.
+    func mountByPath(_ url: URL) {
+        // Create a minimal entry — refresh() will populate full details
+        let entry = ImageEntry(
+            url: url,
+            name: url.deletingPathExtension().lastPathComponent,
+            limitBytes: nil,
+            backingStoreBytes: 0,
+            filesystemUsedBytes: nil,
+            mountPoint: nil
+        )
+        mount(entry)
     }
 
     /// Whether the sparsebundle at `path` is currently mounted, verified
@@ -924,6 +951,7 @@ final class Store: ObservableObject {
     /// Enable or disable the auto-mount LaunchAgent.
     func setAutoMountEnabled(_ enabled: Bool) {
         autoMountEnabled = enabled
+        objectWillChange.send()
         if enabled {
             if !autoMounted.isEmpty && !autoMountInstalled {
                 installAgent()
@@ -932,14 +960,13 @@ final class Store: ObservableObject {
             // Unload the agent and remove the plist.
             _ = Shell.run("/bin/launchctl", ["bootout", "gui/\(getuid())/com.booplex.mountie.automount"])
             try? FileManager.default.removeItem(at: Self.agentURL)
-            objectWillChange.send()
         }
     }
 
     /// Whether failure notifications are enabled. Defaults to true.
     var notificationsEnabled: Bool {
         get { UserDefaults.standard.object(forKey: "notificationsEnabled") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "notificationsEnabled") }
+        set { UserDefaults.standard.set(newValue, forKey: "notificationsEnabled"); objectWillChange.send() }
     }
 
     /// Open the auto-mount agent log file.
@@ -958,26 +985,54 @@ final class Store: ObservableObject {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
     }
 
+    /// Create a new sparsebundle in the first configured folder (legacy).
     func create(name: String, gb: Int) {
+        _ = create(name: name, gb: gb, destination: nil)
+    }
+
+    /// Create a new sparsebundle at a specific destination folder.
+    /// Returns the created bundle path on success, nil on failure.
+    func create(name: String, gb: Int, destination: URL?) -> String? {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        guard let primary = primary else {
+        guard !clean.isEmpty else { return nil }
+        
+        let destFolder = destination ?? primary
+        guard let destFolder = destFolder else {
             lastError = "add a folder first, new volumes are created in the first one"
-            return
+            return nil
         }
-        let dest = primary.appendingPathComponent("\(clean).sparsebundle").path
-        setBusy(dest, true)
+        
+        let destPath = destFolder.appendingPathComponent("\(clean).sparsebundle").path
+        
+        // Validate: check if destination already exists
+        if FileManager.default.fileExists(atPath: destPath) {
+            lastError = "A sparsebundle named '\(clean)' already exists at this location"
+            return nil
+        }
+        
+        // Validate: check if destination is writable
+        guard FileManager.default.isWritableFile(atPath: destFolder.path) else {
+            lastError = "Destination folder is not writable"
+            return nil
+        }
+        
+        setBusy(destPath, true)
         DispatchQueue.global().async {
             let st = Shell.run("/usr/bin/hdiutil", [
                 "create", "-type", "SPARSEBUNDLE", "-size", "\(gb)g",
-                "-fs", "APFS", "-volname", clean, dest
+                "-fs", "APFS", "-volname", clean, destPath
             ])
             DispatchQueue.main.async {
-                if st != 0 { self.lastError = "create exited \(st) (name already used?)" }
-                self.setBusy(dest, false)
+                if st != 0 {
+                    self.lastError = "create exited \(st) (name already used?)"
+                    self.setBusy(destPath, false)
+                    return
+                }
+                self.setBusy(destPath, false)
                 self.refresh()
             }
         }
+        return destPath
     }
 
     /// Grow or shrink the size limit. Ejects first if mounted, remounts after.

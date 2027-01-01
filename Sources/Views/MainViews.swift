@@ -35,9 +35,11 @@ struct ManagerView: View {
     @ObservedObject var store = Store.shared
     @State private var showCreate = false
     @State private var showSettings = false
+    @State private var showOnboarding = false
     @State private var searchText = ""
     @State private var sortOrder: SortOrder = .name
     @State private var sidebarFilter: SidebarFilter = .all
+    @State private var selectedLocation: String?
 
     enum SortOrder: String, CaseIterable {
         case name = "Name"
@@ -92,6 +94,10 @@ struct ManagerView: View {
             !entry.isMounted && !store.missing.contains(where: { missingPath in entry.url.path.hasPrefix(missingPath) })
         }
         case .pinned: result = result.filter { store.autoMounted.contains($0.url.path) }
+        }
+        // Apply location filter (folder)
+        if let loc = selectedLocation {
+            result = result.filter { $0.url.path.hasPrefix(loc) }
         }
         // Apply search
         if !searchText.isEmpty {
@@ -171,14 +177,15 @@ struct ManagerView: View {
                             ForEach(store.folders, id: \.self) { folder in
                                 let folderName = URL(fileURLWithPath: folder).lastPathComponent
                                 let folderCount = store.entries.filter { $0.url.path.hasPrefix(folder) }.count
+                                let isSelected = selectedLocation == folder
                                 FilterChip(
                                     title: folderName,
                                     count: folderCount,
                                     icon: "folder.fill",
-                                    isSelected: false
-                                ) {}
-                                .disabled(true) // locations are info-only for now
-                                .opacity(0.6)
+                                    isSelected: isSelected
+                                ) {
+                                    selectedLocation = isSelected ? nil : folder
+                                }
                             }
                         }
                     }
@@ -359,6 +366,12 @@ struct ManagerView: View {
         } message: {
             Text("The image file moves to Trash. A mounted copy is ejected first.")
         }
+        .sheet(isPresented: $showOnboarding) { OnboardingView() }
+        .onAppear {
+            if !store.onboardingComplete && !store.hasFolders {
+                showOnboarding = true
+            }
+        }
     }
 }
 
@@ -366,6 +379,7 @@ struct PopoverContent: View {
     @ObservedObject var store = Store.shared
     @State private var showCreate = false
     @State private var showSettings = false
+    @State private var showOnboarding = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -425,6 +439,12 @@ struct PopoverContent: View {
         .tint(Theme.terracotta)
         .sheet(isPresented: $showCreate) { CreateSheet() }
         .sheet(isPresented: $showSettings) { SettingsSheet() }
+        .sheet(isPresented: $showOnboarding) { OnboardingView() }
+        .onAppear {
+            if !store.onboardingComplete && !store.hasFolders {
+                showOnboarding = true
+            }
+        }
     }
 }
 
