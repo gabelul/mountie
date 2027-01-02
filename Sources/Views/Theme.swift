@@ -26,6 +26,10 @@ enum Theme {
     static let terracotta = dyn(0xC8603A, 0xE27C52)
     static let sage = dyn(0x5B8A5E, 0x7FB583)
     static let track = dyn(0xEADFCC, 0x3A312B)
+    /// Semantic usage colors (neutral → warning → critical)
+    static let usageNormal = dyn(0xA89B8E, 0x9A8C7E)
+    static let usageWarn = dyn(0xE0A34A, 0xD49840)
+    static let usageCrit = dyn(0xD96B5F, 0xC85D50)
 }
 
 /// Small brand mark for headers: the full icon scene turns to mush at 26 px.
@@ -162,10 +166,17 @@ struct StatusPill: View {
     }
 }
 
-/// Used-of-ceiling bar. Turns warm red above 90% so a full volume is obvious.
+/// Used-of-ceiling bar. Semantic colors: neutral → amber (≥80%) → coral (≥95%).
 struct UsageBar: View {
     let used: Double
     let limit: Double?
+
+    private var fillColor: Color {
+        let frac = limit.map { min(1, used / max($0, 0.001)) } ?? 0
+        if frac >= 0.95 { return Theme.usageCrit }
+        if frac >= 0.80 { return Theme.usageWarn }
+        return Theme.usageNormal
+    }
 
     var body: some View {
         let frac = limit.map { min(1, used / max($0, 0.001)) } ?? 0
@@ -173,7 +184,7 @@ struct UsageBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.track)
                 Capsule()
-                    .fill(frac > 0.9 ? Color(nsColor: NSColor(hex: 0xC0392B)) : Theme.terracotta)
+                    .fill(fillColor)
                     .frame(width: max(4, g.size.width * frac))
             }
         }
@@ -230,6 +241,7 @@ struct FilterChip: View {
     let count: Int
     let icon: String
     let isSelected: Bool
+    var isDisabled: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -250,15 +262,22 @@ struct FilterChip: View {
             .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isSelected ? Theme.terracotta : Theme.card)
+                    .fill(
+                        isDisabled ? Theme.card.opacity(0.5) :
+                        isSelected ? Theme.terracotta : Theme.card
+                    )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(isSelected ? Color.clear : Theme.line, lineWidth: 1)
             )
-            .foregroundStyle(isSelected ? Color.white : Theme.ink)
+            .foregroundStyle(
+                isDisabled ? Theme.muted.opacity(0.5) :
+                isSelected ? Color.white : Theme.ink
+            )
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
     }
 }
 

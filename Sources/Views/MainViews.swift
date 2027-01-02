@@ -36,6 +36,7 @@ struct ManagerView: View {
     @State private var showCreate = false
     @State private var showSettings = false
     @State private var showOnboarding = false
+    @State private var showEjectAllConfirm = false
     @State private var searchText = ""
     @State private var sortOrder: SortOrder = .name
     @State private var sidebarFilter: SidebarFilter = .all
@@ -178,13 +179,17 @@ struct ManagerView: View {
                                 let folderName = URL(fileURLWithPath: folder).lastPathComponent
                                 let folderCount = store.entries.filter { $0.url.path.hasPrefix(folder) }.count
                                 let isSelected = selectedLocation == folder
+                                let isMissing = store.missing.contains(folder)
                                 FilterChip(
                                     title: folderName,
                                     count: folderCount,
                                     icon: "folder.fill",
-                                    isSelected: isSelected
+                                    isSelected: isSelected,
+                                    isDisabled: isMissing
                                 ) {
-                                    selectedLocation = isSelected ? nil : folder
+                                    if !isMissing {
+                                        selectedLocation = isSelected ? nil : folder
+                                    }
                                 }
                             }
                         }
@@ -215,9 +220,9 @@ struct ManagerView: View {
                     HStack {
                         FoldersMenu()
                         Spacer()
-                        Button("Quit") { NSApp.terminate(nil) }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 10)).foregroundStyle(Theme.muted)
+                        Text("v\(store.appVersion)")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.muted)
                     }
                     .padding(.horizontal, 12)
                     .padding(.bottom, 10)
@@ -246,10 +251,23 @@ struct ManagerView: View {
                     Button { showSettings = true } label: { Image(systemName: "gearshape") }
                         .buttonStyle(IconButtonStyle())
                         .help("Settings")
-                    Button { store.ejectAll() } label: { Label("Eject All", systemImage: "eject") }
+                    Button { showEjectAllConfirm = true } label: { Label("Eject All", systemImage: "eject") }
                         .buttonStyle(PillButtonStyle(filled: false, compact: true))
                         .disabled(!store.entries.contains { $0.isMounted })
                         .help("Eject all mounted volumes")
+                        .confirmationDialog(
+                            "Eject all mounted volumes?",
+                            isPresented: $showEjectAllConfirm,
+                            titleVisibility: .visible
+                        ) {
+                            let count = store.entries.filter { $0.isMounted }.count
+                            Button("Eject \(count) volume\(count == 1 ? "" : "s")", role: .destructive) {
+                                store.ejectAll()
+                            }
+                            Button("Cancel", role: .cancel) { }
+                        } message: {
+                            Text("This will eject \(store.entries.filter { $0.isMounted }.count) mounted volume\(store.entries.filter { $0.isMounted }.count == 1 ? "" : "s"). Open files may prevent some from ejecting.")
+                        }
                     Button { showCreate = true } label: { Label("New volume", systemImage: "plus") }
                         .buttonStyle(PillButtonStyle(filled: true, compact: true))
                 }
@@ -275,15 +293,24 @@ struct ManagerView: View {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Theme.paper)
                 } else if store.entries.isEmpty {
-                    VStack(spacing: 10) {
-                        DriveBadge(state: .ejected, size: 64)
+                    VStack(spacing: 16) {
+                        DriveBadge(state: store.missing.isEmpty ? .ejected : .offline, size: 64)
                         Text(store.missing.isEmpty ? "No sparsebundles here yet" : "Drive not connected")
                             .font(.system(size: 16, weight: .semibold, design: .rounded))
                             .foregroundStyle(Theme.ink)
                         Text(store.missing.isEmpty
                              ? "Create one with New volume, or add the folder that already has them."
-                             : "Plug it in. Mountie mounts the drive and your volumes show up on their own.")
+                             : "Plug in the drive containing your sparsebundles. Mountie will mount it and show your volumes automatically.")
                             .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 300)
+                        if store.missing.isEmpty {
+                            Button("New volume") { showCreate = true }
+                                .buttonStyle(PillButtonStyle(filled: true))
+                        } else {
+                            Button("Refresh") { store.refresh() }
+                                .buttonStyle(PillButtonStyle(filled: false))
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.paper)
@@ -325,10 +352,22 @@ struct ManagerView: View {
                     ScrollView {
                         VStack(spacing: 10) {
                             if filteredEntries.isEmpty {
-                                Text("No volumes match \"\(searchText)\"")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Theme.muted)
-                                    .padding(.vertical, 20)
+                                VStack(spacing: 12) {
+                                    Image(systemName: searchText.isEmpty ? "tray" : "magnifyingglass")
+                                        .font(.system(size: 28))
+                                        .foregroundStyle(Theme.muted)
+                                    Text(searchText.isEmpty ? "No volumes in this view" : "No volumes match \"\(searchText)\"")
+                                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                                        .foregroundStyle(Theme.ink)
+                                    if !searchText.isEmpty {
+                                        Button("Clear search") { searchText = "" }
+                                            .buttonStyle(PillButtonStyle(filled: false, compact: true))
+                                    } else if sidebarFilter != .all {
+                                        Button("Show all volumes") { sidebarFilter = .all }
+                                            .buttonStyle(PillButtonStyle(filled: false, compact: true))
+                                    }
+                                }
+                                .padding(.vertical, 30)
                             } else {
                                 ForEach(filteredEntries) { e in
                                     ManagerRow(e: e)
@@ -337,6 +376,7 @@ struct ManagerView: View {
                         }
                         .padding(.horizontal, 20)
                         .padding(.vertical, 10)
+                        .padding(.bottom, 20)
                     }
                     .background(Theme.paper)
                 }
@@ -428,9 +468,9 @@ struct PopoverContent: View {
                 }
                 .buttonStyle(PillButtonStyle(filled: false, compact: true))
                 Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11)).foregroundStyle(Theme.muted)
+                Text("v\(store.appVersion)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.muted)
             }
         }
         .padding(12)

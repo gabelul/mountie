@@ -818,10 +818,14 @@ final class Store: ObservableObject {
                 }
             }
             DispatchQueue.main.async {
+                let ejectedCount = mounted.count - failures.count
                 if !failures.isEmpty {
                     let names = failures.joined(separator: ", ")
                     self.lastError = "could not eject: \(names)"
-                    self.notify(title: "Eject All", body: "Could not eject: \(names)")
+                    self.notify(title: "Eject All", body: "Ejected \(ejectedCount), failed: \(failures.count)")
+                } else {
+                    self.lastError = ""
+                    self.notify(title: "Eject All", body: "Ejected \(ejectedCount) volume\(ejectedCount == 1 ? "" : "s")")
                 }
                 self.setBusy("__ejectAll__", false)
                 self.refresh()

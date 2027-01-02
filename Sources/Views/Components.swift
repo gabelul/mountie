@@ -13,17 +13,63 @@ struct PopoverRow: View {
         return .ejected
     }
 
+    private var pathText: String {
+        let path = e.url.path
+        if path.count <= 40 { return path }
+        let prefix = path.prefix(16)
+        let suffix = path.suffix(20)
+        return "\(prefix)…\(suffix)"
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             DriveBadge(state: driveState, size: 34)
+                .accessibilityLabel("\(e.name), \(e.isMounted ? "Mounted" : "Ejected")")
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(e.name).font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Theme.ink)
-                    StatusBadge(state: e.isMounted ? .mounted : .ejected, compact: true)
-                }
+                Text(e.name)
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.ink)
                 UsageBar(used: e.usedGB, limit: e.limitGB)
-                Text(e.statusText).font(.system(size: 10.5)).foregroundStyle(Theme.muted)
+                HStack(spacing: 6) {
+                    Text(e.usedGB.formatted(.number.precision(.fractionLength(1)).grouping(.never)))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(Theme.ink)
+                    if let limit = e.limitGB {
+                        Text("of")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.muted)
+                        Text(limit.formatted(.number.precision(.fractionLength(0)).grouping(.never)))
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(Theme.ink)
+                        Text("GB")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.muted)
+                    } else {
+                        Text("GB")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.muted)
+                    }
+                    if e.isMounted {
+                        Text("•")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.muted)
+                        Text(e.mountPoint ?? "")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else {
+                        Text("• not mounted")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                Text(pathText)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(e.url.path)
             }
             Spacer(minLength: 6)
             if store.isBusy(e.url.path) {
@@ -58,17 +104,63 @@ struct ManagerRow: View {
         return .ejected
     }
 
+    private var pathText: String {
+        let path = e.url.path
+        if path.count <= 48 { return path }
+        let prefix = path.prefix(20)
+        let suffix = path.suffix(24)
+        return "\(prefix)…\(suffix)"
+    }
+
     var body: some View {
         HStack(spacing: 14) {
             DriveBadge(state: driveState)
+                .accessibilityLabel("\(e.name), \(e.isMounted ? "Mounted" : "Ejected")")
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Text(e.name).font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Theme.ink)
-                    StatusBadge(state: e.isMounted ? .mounted : .ejected)
-                }
+                Text(e.name)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.ink)
                 UsageBar(used: e.usedGB, limit: e.limitGB)
-                Text(e.statusText).font(.system(size: 11.5)).foregroundStyle(Theme.muted)
+                HStack(spacing: 8) {
+                    Text(e.usedGB.formatted(.number.precision(.fractionLength(1)).grouping(.never)))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Theme.ink)
+                    if let limit = e.limitGB {
+                        Text("of")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.muted)
+                        Text(limit.formatted(.number.precision(.fractionLength(0)).grouping(.never)))
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(Theme.ink)
+                        Text("GB")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.muted)
+                    } else {
+                        Text("GB")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.muted)
+                    }
+                    if e.isMounted {
+                        Text("•")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.muted)
+                        Text(e.mountPoint ?? "")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else {
+                        Text("• not mounted")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                Text(pathText)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(e.url.path)
             }
             Spacer(minLength: 12)
 
